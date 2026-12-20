@@ -1,0 +1,110 @@
+workflows:
+  macos-arm64-release:
+    name: macOS arm64 manual DMG (Horizon)
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        FLUTTER_VERSION: "3.50.1"
+        GO_VERSION: "1.27.1"
+        FLUTTER_MACOS_ARM64_ONLY: "true"
+        CARGO_PROFILE_RELEASE_LTO: "thin"
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        CARGO_INCREMENTAL: "0"
+    cache:
+      cache_paths:
+        - $HOME/.pub-cache
+        - $HOME/Library/Caches/CocoaPods
+        - $HOME/go/pkg/mod
+        - $HOME/.cache/go-build
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $HOME/.rustup
+        - $HOME/.local/flutter-3.50.1
+        - $HOME/.local/go-1.27.1
+        - $CM_BUILD_DIR/plugins/rust_api/rust/target
+        - $CM_BUILD_DIR/.dart_tool/hooks_runner
+    scripts:
+      - name: Resolve release tag and checkout submodules over HTTPS
+        script: |
+          set -euo pipefail
+          version="$(sed -n 's/^version: //p' pubspec.yaml)"
+          TAG="v${version%+*}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-horizon\.[0-9]+$ ]]; then
+            echo "Expected a Horizon version in pubspec.yaml" >&2
+            exit 1
+          fi
+          echo "RESOLVED_TAG=$TAG" >> "$CM_ENV"
+          echo "RESOLVED_SEMVER=${BASH_REMATCH[1]}" >> "$CM_ENV"
+
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+      - name: Ensure Flutter 3.50.1, Go 1.27.1, Rust, and appdmg
+        script: |
+          set -euo pipefail
+
+          # Ensure Flutter matches FLUTTER_VERSION (install cached copy if preinstalled version differs).
+          FLUTTER_DIR="$HOME/.local/flutter-${FLUTTER_VERSION}"
+          if [[ ! -x "$FLUTTER_DIR/bin/flutter" ]]; then
+            mkdir -p "$HOME/.local"
+            git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
+          fi
+
+          # Ensure Go matches GO_VERSION.
+          GO_DIR="$HOME/.local/go-${GO_VERSION}"
+          if [[ ! -x "$GO_DIR/bin/go" ]]; then
+            mkdir -p "$GO_DIR"
+            curl -fsSL --retry 3 "https://go.dev/dl/go${GO_VERSION}.darwin-arm64.tar.gz" \
+              | tar -xz -C "$GO_DIR" --strip-components=1
+          fi
+
+          # Ensure Rust toolchain is on PATH (install rustup if absent on image).
+          if [[ -f "$HOME/.cargo/env" ]]; then
+            # shellcheck disable=SC1091
+            source "$HOME/.cargo/env"
+          fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            # shellcheck disable=SC1091
+            source "$HOME/.cargo/env"
+          fi
+
+          NEW_PATH="$HOME/.cargo/bin:$GO_DIR/bin:$FLUTTER_DIR/bin:$PATH"
+          echo "PATH=$NEW_PATH" >> "$CM_ENV"
+          export PATH="$NEW_PATH"
+          flutter --version
+          go version
+          cargo --version
+          rustc --version
+
+          if ! command -v appdmg >/dev/null 2>&1; then
+            npm install -g appdmg
+          fi
+
+      - name: Apply version, fetch pinned CA bundle, and build macOS arm64 DMG
+        script: |
+          set -euo pipefail
+          committed="$(sed -n 's/^version: .*+\([0-9]*\)$/\1/p' pubspec.yaml)"
+          sed "s/^version: .*/version: ${RESOLVED_SEMVER}+${committed}/" pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
+          CA_BUNDLE="cacert-2026-09-25.pem"
+          CA_BUNDLE_SHA256="a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505"
+          CA_DEST="core/Clash.Meta/component/ca/ca-certificates.crt"
+          curl -fsSL --retry 3 -o "$CA_DEST" "https://curl.se/ca/$CA_BUNDLE"
+          echo "${CA_BUNDLE_SHA256}  ${CA_DEST}" | shasum -a 256 -c -
+
+          flutter pub get --enforce-lockfile
+          dart tool/package.dart macos \
+            --tag "$RESOLVED_TAG" \
+            --env stable --arch arm64 \
+            --targets dmg \
+            --out dist
+
+    artifacts:
+      - dist/*.dmg
+      - dist/manifest.json
+      - dist/*-SHA256SUMS
