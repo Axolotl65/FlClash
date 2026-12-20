@@ -86,7 +86,14 @@ jobs:
             echo "::error::Choose an unused release tag"
             exit 1
           fi
-          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true --jq .id)"
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          id=$(gh api "$releases" --paginate | jq -r --arg tag "$TAG" '.[] | select(.draft and .tag_name == $tag) | .id')
+          if [[ -z "$id" ]]; then
+            id=$(gh api "$releases" -f tag_name="$TAG" -f name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true --jq .id)
+          else
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api --method PATCH "$releases/$id" -f target_commitish="$GITHUB_SHA" --silent
+          fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
@@ -261,7 +268,7 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
             echo "storePassword=$STORE_PASSWORD"
             echo "keyPassword=$KEY_PASSWORD"
-          } >> android/local.properties
+          } > android/key.properties
 
       - name: Setup
         env:
@@ -283,7 +290,9 @@ jobs:
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -x "$signer"
           for apk in dist/*.apk; do
-            certs=$("$signer" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+            report=$("$signer" verify --print-certs "$apk")
+            printf '%s\n' "$report"
+            certs=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' <<< "$report")
             if [[ "$certs" != "$ANDROID_CERT_SHA256" ]]; then
               echo "::error::Unexpected release signing certificate for $apk"
               exit 1

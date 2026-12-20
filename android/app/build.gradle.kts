@@ -6,21 +6,24 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val localProperties = Properties().apply {
-    val localPropertiesFile = rootProject.file("local.properties")
-    if (localPropertiesFile.exists()) {
-        localPropertiesFile.inputStream().use { load(it) }
-    }
+val releaseProperties = Properties().apply {
+    val keyFile = rootProject.file("key.properties")
+    val source = if (keyFile.isFile) keyFile else rootProject.file("local.properties")
+    if (source.isFile) source.inputStream().use { load(it) }
 }
 
 val releaseStoreFile = file("keystore.jks")
-val releaseStorePassword = localProperties.getProperty("storePassword")
-val releaseKeyAlias = localProperties.getProperty("keyAlias")
-val releaseKeyPassword = localProperties.getProperty("keyPassword")
+val releaseStorePassword = releaseProperties.getProperty("storePassword")
+val releaseKeyAlias = releaseProperties.getProperty("keyAlias")
+val releaseKeyPassword = releaseProperties.getProperty("keyPassword")
 val hasReleaseSigning = releaseStoreFile.exists() &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
+
+if (System.getenv("ANDROID_CERT_SHA256") != null) {
+    check(hasReleaseSigning) { "Missing release signing configuration" }
+}
 
 android {
     namespace = "com.follow.clash"
