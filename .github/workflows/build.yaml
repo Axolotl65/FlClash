@@ -92,7 +92,7 @@ jobs:
             id=$(gh api "$releases" -f tag_name="$TAG" -f name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true --jq .id)
           else
             [[ "$id" =~ ^[0-9]+$ ]]
-            gh api --method PATCH "$releases/$id" -f target_commitish="$GITHUB_SHA" --silent
+            gh api --method PATCH "$releases/$id" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=true --silent
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
@@ -371,7 +371,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
           DRAFT_ID: ${{ needs.version.outputs.draft }}
         run: |
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" \
+            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
             -F draft=false -f make_latest=true -F body=@release.md --silent
