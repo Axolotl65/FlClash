@@ -94,7 +94,7 @@
 | Linux amd64 | AppImage |
 | macOS arm64 | DMG |
 
-四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，沿用原应用的签名。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
+四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，从 `v0.9.5-horizon.6` 开始使用独立的长期签名，密钥库为 PKCS12 格式。发布前核对证书和每份 APK 的签名指纹。旧版用户请先备份配置，卸载旧应用后再安装新版。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
 
 ## 上游致谢与协议
 

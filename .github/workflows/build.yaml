@@ -23,6 +23,7 @@ env:
   FLUTTER_VERSION: '3.50.1'
   GO_VERSION: '1.27.1'
   NDK_VERSION: r28c
+  ANDROID_CERT_SHA256: '2f6eb819959978649a228e062f7a1cd6d735d4c40931b2fcbe43c8b4619e8978'
   # Parallel ThinLTO cuts Rust release build time and temporary disk usage sharply vs Fat LTO + codegen-units=1.
   CARGO_PROFILE_RELEASE_LTO: thin
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
@@ -151,28 +152,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android Signing
-        if: matrix.platform == 'android'
-        shell: bash
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [[ -z "$KEYSTORE_B64" || -z "$KEY_ALIAS" || -z "$STORE_PASSWORD" || -z "$KEY_PASSWORD" ]]; then
-            echo "::error::Configure all four Android signing secrets before publishing"
-            exit 1
-          fi
-          umask 077
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > android/app/keystore.jks
-          test -s android/app/keystore.jks
-          {
-            echo "keyAlias=$KEY_ALIAS"
-            echo "storePassword=$STORE_PASSWORD"
-            echo "keyPassword=$KEY_PASSWORD"
-          } >> android/local.properties
-
       - name: Setup Go (Android)
         if: matrix.platform == 'android'
         uses: actions/setup-go@v5
@@ -261,6 +240,29 @@ jobs:
             echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
           fi
 
+      - name: Setup Android Signing
+        if: matrix.platform == 'android'
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" || -z "$KEY_ALIAS" || -z "$STORE_PASSWORD" || -z "$KEY_PASSWORD" ]]; then
+            echo "::error::Configure all four Android signing secrets before publishing"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > android/app/keystore.jks
+          keytool -exportcert -keystore android/app/keystore.jks -storetype PKCS12 \
+            -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum | grep -Fx "$ANDROID_CERT_SHA256  -"
+          {
+            echo "keyAlias=$KEY_ALIAS"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+          } >> android/local.properties
+
       - name: Setup
         env:
           FLUTTER_MACOS_ARM64_ONLY: 'true'
@@ -272,6 +274,21 @@ jobs:
           args="${{ matrix.args }}"
           if [[ "${{ inputs.full_targets }}" == true ]]; then args="${{ matrix.full || '' }}"; fi
           dart tool/package.dart ${{ matrix.platform }} --tag "${{ needs.version.outputs.tag }}" --env stable $args
+
+      - name: Verify Android release signatures
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -x "$signer"
+          for apk in dist/*.apk; do
+            certs=$("$signer" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+            if [[ "$certs" != "$ANDROID_CERT_SHA256" ]]; then
+              echo "::error::Unexpected release signing certificate for $apk"
+              exit 1
+            fi
+          done
 
       - name: Upload built package directly to GitHub Release
         shell: bash
@@ -322,6 +339,9 @@ jobs:
             echo "## FlClash $TAG"
             echo ""
             echo "Release \`$version\` built from \`$GITHUB_SHA\`."
+            echo ""
+            echo "Android uses a new signing key starting with v0.9.5-horizon.6. Back up settings before uninstalling an earlier build."
+            echo "Android certificate SHA-256: \`$ANDROID_CERT_SHA256\`"
             echo ""
             echo "### Downloads"
             echo ""
