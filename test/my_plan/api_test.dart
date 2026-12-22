@@ -98,7 +98,7 @@ void main() {
   });
 
   test(
-    'login prefers user_access_jwt when both tokens are returned',
+    'login uses browser_access_jwt for the dashboard when both tokens are returned',
     () async {
       final adapter = _Adapter(
         (_) => _jsonResponse({
@@ -114,7 +114,10 @@ void main() {
         username: 'alice',
         password: 'secret',
       );
-      expect(loggedIn.userAccessToken, 'user-jwt');
+      expect(
+        myPlanAuthOptions(loggedIn).headers?['Authorization'],
+        'Bearer browser-jwt',
+      );
     },
   );
 
@@ -266,21 +269,29 @@ void main() {
           '/api/v1/user/client-chain' => _jsonResponse({
             'enabled': true,
             'entry_node_id': 'node_jp',
-            'entry_plan_id': 'ss-jp',
+            'entry_plan_id': 'entry-xhttp',
             'exit_node_id': 'node_ph',
             'exit_plan_id': 'ss-ph',
           }),
+          '/api/v1/user/connection-plans/node_jp' => _jsonResponse({}),
           '/api/v1/user/connection-methods' => _jsonResponse({
             'workspace_mode': 'advanced',
             'items': [
               {
                 'node_id': 'node_jp',
                 'node_name': 'JP Edge',
+                'can_act_as_entry': true,
+                'exit_plan_options': [
+                  {'id': 'authorized-ss', 'label': 'SS2022 exit'},
+                ],
                 'plan_selection': {
+                  'fixed_plan_id': 'entry-xhttp',
+                  'state': 'default',
                   'plans': [
                     {
-                      'id': 'ss-jp',
-                      'label': 'SS2022',
+                      'id': 'entry-xhttp',
+                      'label': 'XHTTP',
+                      'user_protocol': 'xhttp',
                       'enabled_for_users': true,
                       'selected': true,
                     },
@@ -317,7 +328,21 @@ void main() {
       expect(chain.entryNodeId, 'node_jp');
       await api.saveClientChain(session, chain);
       final methods = await api.connectionMethods(session);
-      expect(methods.single.plans.single.id, 'ss-jp');
+      expect(methods.single.canActAsEntry, isTrue);
+      expect(methods.single.exitPlanOptions.single.id, 'authorized-ss');
+      expect(methods.single.fixedPlanId, 'entry-xhttp');
+      expect(methods.single.availablePlans.single.id, 'entry-xhttp');
+      await api.saveConnectionPlan(session, 'node_jp', 'entry-xhttp');
+      expect(adapter.requests.last.method, 'PUT');
+      expect(adapter.requests.last.data, {
+        'state': 'selected',
+        'selected_plan_ids': ['entry-xhttp'],
+      });
+      await api.saveConnectionPlan(session, 'node_jp', '');
+      expect(adapter.requests.last.data, {
+        'state': 'default',
+        'selected_plan_ids': [],
+      });
       final caps = await api.routeCapabilities(session, 'node_jp');
       expect(caps.allowedEgresses, ['direct', 'ph']);
       final choice = await api.saveRouteChoice(
@@ -543,7 +568,7 @@ void main() {
 
     expect(loggedIn.totpEnabled, isTrue);
     expect(loggedIn.mfaVerified, isTrue);
-    expect(loggedIn.userAccessToken, 'user-jwt');
+    expect(loggedIn.userAccessToken, 'browser-jwt');
   });
 
   test(
@@ -633,7 +658,7 @@ void main() {
       'code': '123456',
     });
     expect(loggedIn.username, 'alice');
-    expect(loggedIn.userAccessToken, 'user-2fa-jwt');
+    expect(loggedIn.userAccessToken, 'browser-2fa-jwt');
     expect(loggedIn.plan?.id, 'pro-1t');
     expect(loggedIn.totpEnabled, isTrue);
     expect(loggedIn.mfaVerified, isTrue);

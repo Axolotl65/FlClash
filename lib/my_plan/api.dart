@@ -76,6 +76,12 @@ abstract interface class MyPlanRepository {
     CancelToken? cancelToken,
   });
 
+  Future<void> saveConnectionPlan(
+    MyPlanSession session,
+    String nodeId,
+    String planId,
+  );
+
   Future<List<MyPlanNodePlans>> connectionMethods(
     MyPlanSession session, {
     CancelToken? cancelToken,
@@ -273,10 +279,11 @@ class MyPlanApi implements MyPlanRepository {
     }
     final rawPlan = body['traffic_plan'];
     final plan = rawPlan == null ? null : _plan(_map(rawPlan, 'traffic_plan'));
-    final userAccessJwt = body['user_access_jwt'];
-    final accessToken = userAccessJwt == null
-        ? _string(body['browser_access_jwt'], 'browser_access_jwt')
-        : _string(userAccessJwt, 'user_access_jwt');
+    // Horizon checks browser scope on the user dashboard, even for user-only logins.
+    final browserAccessJwt = body['browser_access_jwt'];
+    final accessToken = browserAccessJwt == null
+        ? _string(body['user_access_jwt'], 'user_access_jwt')
+        : _string(browserAccessJwt, 'browser_access_jwt');
     return MyPlanSession(
       server: server,
       username: _string(account['username'], 'account.username'),
@@ -460,6 +467,26 @@ class MyPlanApi implements MyPlanRepository {
       ),
     );
     return _clientChain(_map(response.data));
+  }
+
+  @override
+  Future<void> saveConnectionPlan(
+    MyPlanSession session,
+    String nodeId,
+    String planId,
+  ) async {
+    await _send(
+      (client) => client.putUri<Object?>(
+        session.server.resolve(
+          '/api/v1/user/connection-plans/${Uri.encodeComponent(nodeId)}',
+        ),
+        data: {
+          'state': planId.isEmpty ? 'default' : 'selected',
+          'selected_plan_ids': [if (planId.isNotEmpty) planId],
+        },
+        options: _authOptions(session),
+      ),
+    );
   }
 
   @override
@@ -919,6 +946,7 @@ MyPlanNodeSummary _nodeSummary(Map<String, Object?> value) {
     countryEmoji: _optionalString(value['country_emoji']) ?? '',
     healthSummary: _optionalString(value['health_summary']) ?? '',
     statusText: _optionalString(value['status_text']) ?? '',
+    canActAsEntry: value['can_act_as_entry'] != false,
     canActAsEgress: value['can_act_as_egress'] == true,
     hasSocks5Egress: value['has_socks5_egress'] == true,
     supportsWarp: value['supports_warp'] == true,
@@ -957,6 +985,7 @@ MyPlanClientChain _clientChain(Map<String, Object?> value) {
 
 MyPlanNodePlans _nodePlans(Map<String, Object?> value) {
   final selection = value['plan_selection'];
+  final exits = value['exit_plan_options'];
   final planList = selection is Map ? selection['plans'] : null;
   final plans = planList is List
       ? [for (final item in planList) _nodePlanOption(_map(item))]
@@ -965,8 +994,25 @@ MyPlanNodePlans _nodePlans(Map<String, Object?> value) {
     nodeId: _string(value['node_id']),
     nodeName: _optionalString(value['node_name']) ?? _string(value['node_id']),
     role: _optionalString(value['role']) ?? '',
+    canActAsEntry: value['can_act_as_entry'] != false,
     canActAsEgress: value['can_act_as_egress'] == true,
     hasSocks5Egress: value['has_socks5_egress'] == true,
+    fixedPlanId: selection is Map
+        ? _optionalString(selection['fixed_plan_id'])
+        : null,
+    defaultPlanId: selection is Map
+        ? _optionalString(selection['default_plan_id'])
+        : null,
+    followsDefault: selection is Map && selection['state'] == 'default',
+    hasMissingPlans:
+        selection is Map &&
+        selection['missing_plan_ids'] is List &&
+        (selection['missing_plan_ids'] as List).isNotEmpty,
+    exitPlanOptions: [
+      if (exits is List)
+        for (final item in exits)
+          _nodePlanOption({..._map(item), 'enabled_for_users': true}),
+    ],
     plans: plans,
   );
 }
@@ -975,7 +1021,8 @@ MyPlanNodePlanOption _nodePlanOption(Map<String, Object?> value) {
   return MyPlanNodePlanOption(
     id: _string(value['id']),
     label: _optionalString(value['label']) ?? _string(value['id']),
-    enabledForUsers: value['enabled_for_users'] != false,
+    userProtocol: _optionalString(value['user_protocol']),
+    enabledForUsers: value['enabled_for_users'] == true,
     selected: value['selected'] == true,
   );
 }

@@ -85,7 +85,9 @@
 
 默认分支 `horizon` 从独立源码快照开始，维护定制功能和发布。`main` 保留原有历史供参考。后续按需移植源码，不同步上游 Git 历史。开发前用 `git submodule update --init --recursive` 准备固定依赖。涉及内核布局变更的上游版本需单独评估。
 
-当前定制版本为 `0.9.5-horizon.6`。在 Actions 的 build 工作流选择 `horizon`，手动输入与 pubspec.yaml 对应的未使用标签，例如 `v0.9.5-horizon.6`。不要提前创建标签。常规推送不会发版。
+当前定制版本为 `0.9.5-horizon.7`。在 Actions 的 build 工作流选择 `horizon`，手动输入与 pubspec.yaml 对应的未使用标签，例如 `v0.9.5-horizon.7`。不要提前创建标签。常规推送不会发版。
+
+`0.9.5-horizon.7` 修复登录后读取套餐时的 401 错误，并修正受管订阅刷新与应用状态。CF 优选结合实际拨号质量与 HTTPS 复核，进阶模式支持按节点选择连接方案和配置拆分方向。
 
 | 平台 | 默认安装包 |
 |---|---|
@@ -94,7 +96,7 @@
 | Linux amd64 | AppImage |
 | macOS arm64 | DMG |
 
-四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，从 `v0.9.5-horizon.6` 开始使用独立的长期签名，密钥库为 PKCS12 格式。发布前核对证书和每份 APK 的签名指纹。旧版用户请先备份配置，卸载旧应用后再安装新版。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
+四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，从 `v0.9.5-horizon.6` 开始使用独立的长期签名，密钥库为 PKCS12 格式。发布前核对证书和每份 APK 的签名指纹。从使用旧签名的版本更新时，请先备份配置，卸载旧应用后再安装新版。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
 
 ## 上游致谢与协议
 

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -198,7 +200,7 @@ Future<void> _showCfOptimizer(
     next: next,
     current: current,
   );
-  if (result != CfApplyResult.stale) {
+  if (result != CfApplyResult.stale && result != CfApplyResult.rejected) {
     if (selection.mode == CfMode.auto && selection.downloadIp != null) {
       work.independent.add(key);
     } else {
@@ -207,7 +209,11 @@ Future<void> _showCfOptimizer(
   }
 }
 
-Future<int?> cfProxyDelay(ProviderContainer container, CfPlan plan) async {
+Future<int?> cfProxyDelay(
+  ProviderContainer container,
+  CfPlan plan, {
+  bool verifyHttps = false,
+}) async {
   final read = container.read;
   final delay = await read(coreHandlerProvider).testDelay(
     TestDelayParams(
@@ -215,6 +221,7 @@ Future<int?> cfProxyDelay(ProviderContainer container, CfPlan plan) async {
       testUrl: read(realTestUrlProvider(null)),
       timeout: read(appSettingProvider).delayTestTimeout,
     ),
+    verifyHttps: verifyHttps,
   );
   return delay.value;
 }
@@ -240,6 +247,26 @@ Future<CfApplyResult> applyCfSelection(
     }
 
     final result = await commitCfChoice(
+      checkCandidate:
+          (!work.manual || Platform.isMacOS) &&
+              next.mode == CfMode.auto &&
+              (next.upload != null || next.download != null)
+          ? () async {
+              try {
+                return await core.checkCfCandidate(
+                  name: plan.name,
+                  plan: plan.plan,
+                  revision: plan.revision,
+                  upload: next.upload,
+                  download: next.download,
+                  url: read(realTestUrlProvider(null)),
+                  timeout: read(appSettingProvider).delayTestTimeout,
+                );
+              } catch (_) {
+                return (accepted: false, previousHealthy: false);
+              }
+            }
+          : null,
       running: running,
       previous: previous,
       next: next,
@@ -260,13 +287,18 @@ Future<CfApplyResult> applyCfSelection(
         return await running(choice) ? true : null;
       },
       verify: () async {
-        final delay = await cfProxyDelay(container, plan);
+        final delay = await cfProxyDelay(
+          container,
+          plan,
+          verifyHttps: !work.manual || Platform.isMacOS,
+        );
         return delay == null ? null : delay > 0;
       },
     );
     if (result == CfApplyResult.stale && !work.manual) return result;
     dialogs.showBanner(switch (result) {
       CfApplyResult.stale => _staleMessage,
+      CfApplyResult.rejected => '候选线路未通过连通性或延迟对照，保留当前地址',
       CfApplyResult.unchanged => '保留当前地址',
       CfApplyResult.applied => '配置已应用，连通性待验证',
       CfApplyResult.verified => '已应用，代理连通性检查通过',

@@ -133,6 +133,11 @@ abstract class GomobileBind : DefaultTask() {
         }
         // gomobile links the library as the main package of a module it generates, whose go line is the toolchain's,
         // so the GODEBUG defaults that the go line of core/go.mod sets for the desktop Core would not reach it on their own.
+        val overlay = temporaryDir.resolve("timing")
+        execOperations.exec {
+            workingDir(moduleDirectory)
+            commandLine(go, "run", "./cmd/dialoverlay", overlay.absolutePath)
+        }
         val godebug = ByteArrayOutputStream()
         execOperations.exec {
             workingDir(moduleDirectory)
@@ -143,6 +148,7 @@ abstract class GomobileBind : DefaultTask() {
         execOperations.exec {
             workingDir(moduleDirectory)
             environment("PATH", path)
+            environment("GOFLAGS", System.getenv("GOFLAGS").orEmpty() + " \"-overlay=${overlay.resolve("overlay.json").absolutePath}\"")
             environment("ANDROID_HOME", sdkDirectory.get().asFile.path)
             environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path)
             commandLine(
@@ -230,7 +236,7 @@ val bindCore =
     tasks.register<GomobileBind>("bindCore") {
         sources.from(
             fileTree(goModule) {
-                exclude("**/*_test.go", "**/testdata/**", "cmd/**", "Clash.Meta/.github/**")
+                exclude("**/*_test.go", "**/testdata/**", "cmd/core/**", "Clash.Meta/.github/**")
             },
         )
         moduleDirectory.set(goModule)

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
+import 'package:fl_clash/core/controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 export 'cf_directions.dart';
@@ -584,6 +585,25 @@ Future<MyPlanCfProbeResult> defaultCloudflareHttpsProbe(
   final sw = Stopwatch()..start();
   try {
     final target = InternetAddress.tryParse(ip) ?? ip;
+    if (Platform.isMacOS) {
+      final metrics = await coreController.cfPhysicalProbe(
+        ip: ip,
+        sni: sniHost,
+        host: host ?? sniHost,
+        port: port,
+        timeout: timeout,
+      );
+      final rtt = metrics['https'] as int;
+      return MyPlanCfProbeResult(
+        ip: ip,
+        cidr: cidr,
+        tcpRttMs: metrics['tcp'] as int,
+        httpsRttMs: rtt,
+        avgRttMs: rtt,
+        lossRate: 0,
+        reachable: true,
+      );
+    }
     rawSocket = await Socket.connect(target, port, timeout: timeout);
     final tcpMs = sw.elapsedMilliseconds;
     // Strict TLS verification (equivalent to skip-cert-verify: false).
@@ -811,6 +831,24 @@ Future<MyPlanCfBandwidthProbeResult> defaultCloudflareBandwidthProbe(
   final totalSw = Stopwatch()..start();
   try {
     final target = InternetAddress.tryParse(ip) ?? ip;
+    if (Platform.isMacOS) {
+      final metrics = await coreController.cfPhysicalProbe(
+        ip: ip,
+        sni: effectiveHost,
+        host: effectiveHost,
+        port: 443,
+        timeout: timeout,
+        bytes: effectiveCap,
+      );
+      final bytes = metrics['bytes'] as int;
+      final ms = metrics['transfer'] as int;
+      return MyPlanCfBandwidthProbeResult(
+        ok: true,
+        downloadMbps: bytes * 8 / (ms * 1000),
+        bytes: bytes,
+        elapsedMs: ms,
+      );
+    }
     rawSocket = await Socket.connect(target, 443, timeout: timeout);
     tlsSocket = await SecureSocket.secure(
       rawSocket,

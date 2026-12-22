@@ -222,11 +222,14 @@ void main() {
         bool? applied = true,
         bool restored = true,
         bool switchNetwork = false,
+        Future<({bool accepted, bool previousHealthy})> Function()?
+        checkCandidate,
       }) {
         calls = 0;
         return commitCfChoice(
           previous: previous,
           next: candidate,
+          checkCandidate: checkCandidate,
           current: (expected) => selected == expected,
           running: (_) async => true,
           save: (choice) => selected = choice,
@@ -238,6 +241,39 @@ void main() {
         );
       }
 
+      expect(
+        await run(
+          checkCandidate: () async => (accepted: false, previousHealthy: true),
+        ),
+        CfApplyResult.rejected,
+      );
+      expect(selected, isNull);
+      expect(calls, 0);
+      expect(
+        await run(
+          checkCandidate: () async {
+            selected = fixed;
+            return (accepted: true, previousHealthy: true);
+          },
+        ),
+        CfApplyResult.stale,
+      );
+      expect(selected, fixed);
+      expect(calls, 0);
+      final previousAuto = cfChoice(1, plan, CfMode.auto, ip2);
+      for (final healthy in [true, false]) {
+        selected = previousAuto;
+        expect(
+          await run(
+            previous: previousAuto,
+            checkCandidate: () async =>
+                (accepted: true, previousHealthy: healthy),
+          ),
+          CfApplyResult.restored,
+        );
+        expect(selected?.download, healthy ? previousAuto.download : null);
+        expect(calls, 2);
+      }
       selected = fixed;
       expect(await run(), CfApplyResult.stale);
       expect(calls, 0);

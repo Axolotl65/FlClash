@@ -69,7 +69,7 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       final start = DateTime.utc(2026, 1, 1);
       final budget = CfAutoBudget(prefs, 1, plan);
-      expect(budget.due(start, degraded: false), isTrue);
+      expect(budget.due(start, degraded: false), isFalse);
       await budget.start(start);
       final restarted = CfAutoBudget(
         await SharedPreferences.getInstance(),
@@ -86,22 +86,24 @@ void main() {
       final tomorrow = start.add(const Duration(days: 1));
       expect(restarted.due(tomorrow, degraded: false), isFalse);
       expect(restarted.due(tomorrow, degraded: true), isTrue);
-      expect(CfAutoBudget(prefs, 2, plan).due(start, degraded: false), isTrue);
+      expect(CfAutoBudget(prefs, 2, plan).due(start, degraded: true), isTrue);
       final quality = CfAutoQuality();
-      for (final sample in [1200, -1, 80, 1001, 1100]) {
+      for (final sample in [
+        1200,
+        1300,
+        1400,
+        1200,
+        1200,
+        1500,
+        3000,
+        1200,
+        2900,
+        3000,
+      ]) {
         expect(quality.delay(sample), isFalse);
       }
       expect(quality.delay(-1), isTrue);
-      for (final failure in [
-        ConnectionFailureKind.timeout,
-        ConnectionFailureKind.handshake,
-        ConnectionFailureKind.refused,
-        ConnectionFailureKind.unreachable,
-      ]) {
-        expect(quality.dial(failure), isFalse);
-      }
-      expect(quality.dial(ConnectionFailureKind.timeout), isTrue);
-      expect(quality.dial(null), isFalse);
+      expect(quality.delay(1100), isFalse);
     },
   );
 
@@ -113,6 +115,10 @@ void main() {
     'recovered',
     'slow',
     'preflight',
+    'healthy-domain',
+    'only-url',
+    'direct-down',
+    'changed-address',
   ]) {
     testWidgets('uses effective groups, discards stale results on $change', (
       tester,
@@ -132,7 +138,14 @@ void main() {
         plan,
       );
       const currentIp = '192.0.2.1';
-      final degraded = const {'delays', 'recovered', 'slow'}.contains(change);
+      final degraded = const {
+        'delays',
+        'recovered',
+        'slow',
+        'only-url',
+        'direct-down',
+        'changed-address',
+      }.contains(change);
       final prior = cfChoice(id, plan, CfMode.auto, currentIp);
       final runningConfig = <String, dynamic>{
         'proxies': [_proxy],
@@ -147,6 +160,31 @@ void main() {
         await budget.start(DateTime.now().subtract(const Duration(days: 2)));
       }
       final core = _Core();
+      var evidence = !degraded && change != 'healthy-domain';
+      when(() => core.cfQuality(any(), any())).thenAnswer(
+        (_) async => {
+          if (evidence) 'edge': true,
+          if (change == 'direct-down') 'DIRECT': true,
+        },
+      );
+      const url = 'https://probe.example.test';
+      const sample = TestDelayParams(
+        proxyName: 'edge',
+        testUrl: url,
+        timeout: 1000,
+      );
+      registerFallbackValue(sample);
+      when(() => core.testDelay(any(), verifyHttps: true)).thenAnswer(
+        (_) async => Delay(
+          name: 'edge',
+          url: url,
+          value: change == 'recovered'
+              ? 40
+              : change == 'slow'
+              ? 1500
+              : -2,
+        ),
+      );
       when(() => core.readConfig(any())).thenAnswer(
         (_) async => {
           'proxies': [_proxy],
@@ -224,40 +262,47 @@ void main() {
         preflight.complete();
         await tester.pump();
         expect(calls, 0);
-        expect(budget.due(DateTime.now(), degraded: false), isTrue);
+        expect(budget.due(DateTime.now(), degraded: true), isTrue);
         await switchTo(Mode.rule);
+      }
+      if (change == 'healthy-domain') {
+        verifyNever(() => core.testDelay(any(), verifyHttps: true));
+        expect(calls, 0);
+        expect(budget.due(DateTime.now(), degraded: true), isTrue);
+        return;
       }
       if (degraded) {
         expect(calls, 0);
-        const url = 'https://probe.example.test';
-        const sample = TestDelayParams(
-          proxyName: 'edge',
-          testUrl: url,
-          timeout: 1000,
-        );
-        registerFallbackValue(sample);
         final sampleMs = change == 'slow' ? 1500 : -1;
-        when(() => core.testDelay(any())).thenAnswer(
-          (_) async => Delay(name: 'edge', url: url, value: sampleMs),
-        );
-        for (var i = 0; i < 2; i++) {
-          await container.read(proxiesActionProvider.notifier).delayTest(const [
-            Proxy(name: 'edge', type: 'vless'),
-          ], url);
+        final report = container.read(cfRouteDelayReporterProvider)!;
+        for (final value in [80, 90, 80, 85, 90, sampleMs, sampleMs]) {
+          report(value);
           await tester.pump();
           expect(calls, 0);
         }
-        if (change == 'recovered') {
-          when(() => core.testDelay(any())).thenAnswer(
-            (_) async => const Delay(name: 'edge', url: url, value: 40),
-          );
+        if (change == 'changed-address') {
+          container
+              .read(myPlanPortSettingsProvider.notifier)
+              .update(
+                (s) => s.withCfChoice(
+                  cfChoice(id, plan, CfMode.auto, '192.0.2.2'),
+                ),
+              );
         }
-        container.read(cfRouteDelayReporterProvider)!(sampleMs);
+        evidence = change != 'only-url';
+        report(sampleMs);
         await tester.pump();
       }
-      if (change == 'recovered') {
+      if (change == 'direct-down' || change == 'changed-address') {
+        verifyNever(() => core.testDelay(any(), verifyHttps: true));
         expect(calls, 0);
-        verify(() => core.testDelay(any())).called(3);
+        expect(budget.due(DateTime.now(), degraded: true), isTrue);
+        return;
+      }
+      if (change == 'recovered' || change == 'only-url') {
+        expect(calls, 0);
+        verify(() => core.testDelay(any(), verifyHttps: true)).called(1);
+        expect(budget.due(DateTime.now(), degraded: true), isFalse);
         return;
       }
       expect(calls, 2);

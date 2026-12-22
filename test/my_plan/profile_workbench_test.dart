@@ -127,6 +127,13 @@ class _FakeMainRepository implements MyPlanRepository {
   }) async => const MyPlanClientChain(enabled: false);
 
   @override
+  Future<void> saveConnectionPlan(
+    MyPlanSession session,
+    String nodeId,
+    String planId,
+  ) => throw UnimplementedError();
+
+  @override
   Future<List<MyPlanNodePlans>> connectionMethods(
     MyPlanSession session, {
     CancelToken? cancelToken,

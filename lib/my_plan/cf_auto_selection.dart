@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -49,6 +50,7 @@ final _cfAutoProvider = Provider<_CfWatcher?>((ref) {
   );
   if (profile == null) return null;
   ref.watch(myPlanSessionProvider);
+  ref.watch(realTestUrlProvider(null));
   final route = ref.watch(cfSelectionRouteProvider);
   if (route.mode == Mode.direct) return null;
   final watcher = _CfWatcher(ref, profile.id, route);
@@ -72,7 +74,8 @@ class _CfWatcher {
   MyPlanAppliedSubscription? _applied;
   Map<String, CfPlan> _plans = {};
   final _quality = <String, CfAutoQuality>{};
-  final _seen = <String>{};
+  Timer? _readTimer;
+  bool _reading = false;
   bool _running = false;
   String? _active;
   final _pending = <String>{};
@@ -81,6 +84,7 @@ class _CfWatcher {
 
   void dispose() {
     _settle?.cancel();
+    _readTimer?.cancel();
     _applied = null;
     _plans = {};
   }
@@ -95,6 +99,7 @@ class _CfWatcher {
     if (_applied == applied) return;
     if (_applied == null) _listen();
     _plans = {};
+    _track(null);
     _applied = applied;
     _settle?.cancel();
     _settle = Timer(const Duration(seconds: 1), () async {
@@ -110,8 +115,8 @@ class _CfWatcher {
         _prefs = prefs;
         _plans = plans;
         _quality.clear();
-        _seen.clear();
-        _activate(route.name);
+        _track(route.name);
+        await _readQuality();
       } catch (_) {
         if (_current(applied)) dialogs.showBanner('无法读取优选设置，请检查订阅');
       }
@@ -126,6 +131,13 @@ class _CfWatcher {
           'off';
 
   void _listen() {
+    ref.listen(myPlanPortSettingsProvider, (before, after) {
+      for (final plan in _plans.values) {
+        if (before?.choiceFor(id, plan) != after.choiceFor(id, plan)) {
+          _quality.remove(plan.name);
+        }
+      }
+    });
     ref.listen(requestsProvider, (before, log) {
       if (before == null || before.lineage != log.lineage) return;
       for (final change
@@ -137,10 +149,11 @@ class _CfWatcher {
         if (request == null || plan == null) continue;
         if (route.mode == Mode.global && name != route.name) continue;
         _track(name);
-        final degraded = (_quality[name!] ??= CfAutoQuality()).dial(
-          request.failure?.kind,
-        );
-        _consider(plan, degraded);
+        _readTimer ??= Timer(const Duration(seconds: 2), () {
+          _readTimer = null;
+          unawaited(_readQuality());
+        });
+        break;
       }
     });
     // Both source maps are live views, so a previous map no longer contains
@@ -151,7 +164,8 @@ class _CfWatcher {
       final delays = ref.read(delayDataSourceProvider);
       for (final key in _pending.where((key) => !phases.containsKey(key))) {
         for (final url in delays.keys) {
-          if (key == delayTestKey(url, name)) {
+          if (url == ref.read(realTestUrlProvider(null)) &&
+              key == delayTestKey(url, name)) {
             _delay(name, delays[url]?[name]);
             break;
           }
@@ -167,6 +181,7 @@ class _CfWatcher {
       final name = _active;
       if (name == null || !_plans.containsKey(name)) return;
       for (final entry in delays.entries) {
+        if (entry.key != ref.read(realTestUrlProvider(null))) continue;
         final key = delayTestKey(entry.key, name);
         final value = entry.value[name];
         if (_delays[key] == value) continue;
@@ -179,7 +194,7 @@ class _CfWatcher {
   void _delay(String name, int? value) {
     if (_running || value == null) return;
     if ((_quality[name] ??= CfAutoQuality()).delay(value)) {
-      _consider(_plans[name]!, true);
+      unawaited(_readQuality(delayAlarm: name));
     }
   }
 
@@ -194,33 +209,76 @@ class _CfWatcher {
     }
   }
 
-  void _activate(String? name) {
-    _track(name);
-    final plan = _plans[name];
-    if (plan != null) _consider(plan, false);
+  String _scope(MyPlanAppliedSubscription applied) {
+    final settings = ref.read(myPlanPortSettingsProvider);
+    return jsonEncode([
+      id,
+      applied.version,
+      route.epoch,
+      route.picks,
+      route.mode.name,
+      route.name,
+      ref.read(localIpProvider),
+      for (final plan in _plans.values)
+        [
+          plan.name,
+          plan.plan,
+          plan.revision,
+          if (settings.choiceFor(id, plan) case final choice?)
+            [choice.mode.name, choice.upload, choice.download],
+        ],
+    ]);
   }
 
-  void _consider(CfPlan plan, bool degraded) {
-    final applied = _applied!;
-    if (_running ||
+  Future<void> _readQuality({String? delayAlarm}) async {
+    final applied = _applied;
+    if (_reading ||
+        _running ||
+        applied == null ||
         !_current(applied) ||
-        (!degraded && _seen.contains(plan.name))) {
+        _plans.isEmpty) {
       return;
     }
+    final scope = _scope(applied);
+    _reading = true;
+    try {
+      final degraded = await ref
+          .read(coreHandlerProvider)
+          .cfQuality(scope, _plans.keys.toList());
+      if (!_current(applied) ||
+          _scope(applied) != scope ||
+          degraded['DIRECT'] == true) {
+        return;
+      }
+      for (final plan in _plans.values) {
+        if (route.mode == Mode.global && plan.name != route.name) continue;
+        if (degraded[plan.name] == true || plan.name == delayAlarm) {
+          _consider(plan);
+        }
+        if (_running) break;
+      }
+    } catch (e) {
+      commonPrint.log(
+        'Cannot read TCP quality: $e',
+        logLevel: LogLevel.warning,
+      );
+    } finally {
+      _reading = false;
+    }
+  }
+
+  void _consider(CfPlan plan) {
+    final applied = _applied!;
     final work = ref.read(cfSelectionSessionProvider);
     if (work.manual || work.applying) return;
     final previous = ref.read(myPlanPortSettingsProvider).choiceFor(id, plan);
     if (previous != null && previous.mode != CfMode.auto) return;
     final budget = CfAutoBudget(_prefs, id, plan);
-    if (!budget.due(DateTime.now(), degraded: degraded)) {
-      _seen.add(plan.name);
-      return;
-    }
+    if (!budget.due(DateTime.now(), degraded: true)) return;
     _running = true;
     unawaited(
-      _run(plan, previous, applied, budget, work, degraded).whenComplete(() {
+      _run(plan, previous, applied, budget, work).whenComplete(() {
         _running = false;
-        if (ref.mounted && _active != plan.name) _activate(_active);
       }),
     );
   }
@@ -231,7 +289,6 @@ class _CfWatcher {
     MyPlanAppliedSubscription applied,
     CfAutoBudget budget,
     CfSelectionSession work,
-    bool degraded,
   ) async {
     bool current() =>
         _current(applied) &&
@@ -255,16 +312,23 @@ class _CfWatcher {
       if (!await matchesRunning()) return;
       await budget.start(DateTime.now());
       if (!current()) return;
-      _seen.add(plan.name);
-      _quality.remove(plan.name);
-      if (degraded) {
-        // A reachable edge does not confirm the proxy path through the origin.
-        final delay = await cfProxyDelay(ref.container, plan);
-        if (!current() ||
-            delay == null ||
-            !CfAutoQuality.degradedDelay(delay)) {
+      final delay = await cfProxyDelay(ref.container, plan, verifyHttps: true);
+      if (!current() || delay == null || delay == 0) return;
+      if (delay > 0) {
+        // A recovered route must not cause an edge scan.
+        final history = _quality[plan.name]?.baseline;
+        if (history == null || delay < history * 2 || delay < history + 150) {
           return;
         }
+      }
+      // The test URL alone cannot establish a route failure. Re-read after
+      // HTTPS to catch recovery or concurrent direct-path deterioration.
+      final latest = await core.cfQuality(
+        _scope(applied),
+        _plans.keys.toList(),
+      );
+      if (!current() || latest['DIRECT'] == true || latest[plan.name] != true) {
+        return;
       }
       final probe = ref.read(cfAutoProbeProvider);
       final pair = await chooseAutomaticCfPair(
@@ -274,7 +338,7 @@ class _CfWatcher {
         pick: (targets, ip) => probeAutomaticCfIp(
           targets: targets,
           current: ip,
-          skipCurrent: degraded,
+          skipCurrent: true,
           probe: probe(targets, current),
           candidates: sampleCloudflareIpsFromCidrs(
             ipv6: ip?.contains(':') ?? false,

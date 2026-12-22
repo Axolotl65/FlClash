@@ -284,6 +284,151 @@ void main() {
     expect(roundTripped.privacyCheckIntervalHours, 168);
   });
 
+  testWidgets('picks only open plans and restores missing preferences', (
+    tester,
+  ) async {
+    const plans = [
+      MyPlanNodePlanOption(
+        id: 'a',
+        label: 'Standard',
+        enabledForUsers: true,
+        selected: true,
+      ),
+      MyPlanNodePlanOption(
+        id: 'b',
+        label: 'Backup',
+        enabledForUsers: true,
+        selected: false,
+      ),
+      MyPlanNodePlanOption(
+        id: 'c',
+        label: 'Private',
+        enabledForUsers: false,
+        selected: false,
+      ),
+    ];
+    String? picked;
+    await tester.pumpWidget(
+      TestApp(
+        locale: const Locale('en'),
+        wrapInProviderScope: true,
+        child: Scaffold(
+          title: 'Connection plans',
+          body: ListView(
+            padding: const EdgeInsets.only(top: 90),
+            children: [
+              for (final node in [
+                const MyPlanNodePlans(
+                  nodeId: '1',
+                  nodeName: 'Tokyo',
+                  defaultPlanId: 'a',
+                  plans: plans,
+                ),
+                const MyPlanNodePlans(
+                  nodeId: '2',
+                  nodeName: 'Osaka',
+                  fixedPlanId: 'b',
+                  plans: plans,
+                ),
+                MyPlanNodePlans(
+                  nodeId: '3',
+                  nodeName: 'Singapore',
+                  plans: [plans.first],
+                ),
+                const MyPlanNodePlans(
+                  nodeId: '4',
+                  nodeName: 'Kyoto',
+                  followsDefault: false,
+                  hasMissingPlans: true,
+                  plans: plans,
+                ),
+                MyPlanNodePlans(
+                  nodeId: '5',
+                  nodeName: 'Kobe',
+                  defaultPlanId: 'a',
+                  followsDefault: false,
+                  plans: [
+                    plans.first,
+                    const MyPlanNodePlanOption(
+                      id: 'b',
+                      label: 'Disabled',
+                      enabledForUsers: false,
+                      selected: true,
+                    ),
+                  ],
+                ),
+              ])
+                MyPlanConnectionPlanRow(
+                  node: node,
+                  onChanged: (value) => picked = value,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Fixed Backup'), findsOneWidget);
+    expect(find.text('Standard'), findsNWidgets(2));
+    expect(find.text('Disabled'), findsNothing);
+    await tapVisible(tester, find.text('Reset'));
+    expect(picked, '');
+    await tapVisible(tester, find.text('Tokyo'));
+    expect(find.text('Private'), findsNothing);
+    await tapVisible(tester, find.text('Backup'));
+    expect(picked, 'b');
+    expect(find.text('Choose again'), findsOneWidget);
+    await tapVisible(tester, find.text('Kyoto'));
+    expect(find.text('Backup'), findsOneWidget);
+    await tapVisible(tester, find.text('Default'));
+    expect(picked, '');
+  });
+
+  testWidgets('restores defaults when all plans are disabled', (tester) async {
+    const plans = [
+      MyPlanNodePlanOption(
+        id: 'a',
+        label: 'Disabled',
+        enabledForUsers: false,
+        selected: false,
+      ),
+    ];
+    String? picked;
+    await tester.pumpWidget(
+      TestApp(
+        locale: const Locale('en'),
+        wrapInProviderScope: true,
+        child: Scaffold(
+          title: 'Connection plans',
+          body: ListView(
+            padding: const EdgeInsets.only(top: 90),
+            children: [
+              for (final id in ['legacy', 'missing', 'default', 'fixed'])
+                MyPlanConnectionPlanRow(
+                  node: MyPlanNodePlans(
+                    nodeId: id,
+                    nodeName: id,
+                    followsDefault: id == 'default' || id == 'fixed',
+                    fixedPlanId: id == 'fixed' ? 'a' : null,
+                    hasMissingPlans: id == 'missing',
+                    plans: plans,
+                  ),
+                  onChanged: (value) => picked = '$id:$value',
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('No available plans'), findsNWidgets(4));
+    expect(find.text('Reset'), findsNWidgets(2));
+    await tapVisible(tester, find.text('Reset').first);
+    expect(picked, 'legacy:');
+    await tapVisible(tester, find.text('Reset').last);
+    expect(picked, 'missing:');
+  });
+
   testWidgets(
     'Basic mode renders overview outbounds, AdBlock/YouTube/Media, and preserves hidden Advanced scene bindings',
     (tester) async {
@@ -557,8 +702,53 @@ void main() {
     },
   );
 
+  testWidgets('client chain keeps a legacy SS plan on an authorized edge', (tester) async {
+    const entry = MyPlanNodePlanOption(
+      id: 'xhttp', label: 'XHTTP', userProtocol: 'xhttp',
+      enabledForUsers: true, selected: true,
+    );
+    const legacy = MyPlanNodePlanOption(
+      id: 'ss-plan', label: 'Legacy SS', enabledForUsers: true, selected: false,
+    );
+    const other = MyPlanNodePlanOption(
+      id: 'ss2', label: 'Other SS', userProtocol: 'shadowsocks',
+      enabledForUsers: true, selected: true,
+    );
+    await tester.pumpWidget(TestApp(
+      wrapInProviderScope: true,
+      locale: const Locale('zh'),
+      child: MyPlanClientChainFormSheet(
+        session: MyPlanSession(
+          server: Uri.parse('https://example.com'), username: 'example',
+          userAccessToken: '', plan: null,
+        ),
+        initialChain: const MyPlanClientChain(
+          enabled: true, entryNodeId: 'a', entryPlanId: 'xhttp',
+          exitNodeId: 'b', exitPlanId: 'ss-plan',
+        ),
+        nodePlans: const [
+          MyPlanNodePlans(nodeId: 'a', nodeName: 'Entry A', role: 'edge',
+            canActAsEgress: true, plans: [entry], exitPlanOptions: [legacy]),
+          MyPlanNodePlans(nodeId: 'c', nodeName: 'Entry C', role: 'edge',
+            plans: [legacy]),
+          MyPlanNodePlans(nodeId: 'b', nodeName: 'Exit B', role: 'edge',
+            canActAsEgress: true, plans: [], exitPlanOptions: [other, legacy]),
+          MyPlanNodePlans(nodeId: 'ph', nodeName: 'PH', role: 'egress',
+            canActAsEgress: true, plans: [], exitPlanOptions: [other]),
+        ],
+        isAdvancedMode: true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Legacy SS'), findsOneWidget);
+    await tapVisible(tester, find.text('Exit B'));
+    expect(find.text('PH'), findsOneWidget);
+    expect(find.text('Entry C'), findsNothing);
+    expect(find.text('Entry A'), findsOneWidget);
+  });
+
   testWidgets(
-    'MyPlanOutboundProfileSheet enforces edge-as-egress exclusion, cfPolicy off, external no-WARP, and HTTP exit rules',
+    'MyPlanOutboundProfileSheet supports dual-role entries, cfPolicy off, external no-WARP, and HTTP exit rules',
     (tester) async {
       const nodes = [
         MyPlanNodeSummary(
@@ -622,18 +812,13 @@ void main() {
 
       // Managed egress-only node must never appear as entry.
       expect(find.byKey(const Key('outbound_sheet_managed_entry_egress_ph')), findsNothing);
-      // edge-as-egress entry (edge_us) forbids chaining into egress.
       expect(find.byKey(const Key('outbound_sheet_managed_entry_edge_us')), findsOneWidget);
-      expect(find.text('该托管节点已兼任落地机，不能再串联其他落地节点'), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
+      await tapVisible(tester, find.text('落地中继').last);
+      expect(find.byKey(const Key('outbound_sheet_exit_managed_edge_us')), findsNothing);
+      expect(find.byKey(const Key('outbound_sheet_exit_managed_egress_ph')), findsOneWidget);
 
-      // Protocol selector converges to 自动 / XHTTP / Mieru (no standalone XHTTP-CF / XHTTP-H3).
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_protocol')));
-      expect(find.text('自动'), findsWidgets);
-      expect(find.text('XHTTP'), findsOneWidget);
-      expect(find.text('Mieru'), findsOneWidget);
-      expect(find.text('XHTTP-CF'), findsNothing);
-      expect(find.text('XHTTP-H3'), findsNothing);
-      await tapVisible(tester, find.text('Mieru').last);
+      expect(find.byKey(const Key('outbound_sheet_protocol')), findsNothing);
 
       // Switch to external entry -> protocol hidden & WARP disabled.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_entry_kind')));
@@ -659,7 +844,7 @@ void main() {
   );
 
   testWidgets(
-    'MyPlanOutboundProfileSheet converges protocol picker to auto/xhttp/mieru, displays 5 XHTTP modes including HTTP/3, and maps legacy xhttp-h3/xhttp-cf when editing',
+    'MyPlanOutboundProfileSheet preserves legacy preferences without protocol controls when editing',
     (tester) async {
       const nodes = [
         MyPlanNodeSummary(
@@ -702,38 +887,7 @@ void main() {
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
 
-      // Default protocol is auto -> XHTTP mode picker is hidden.
-      expect(find.byKey(const Key('outbound_sheet_xhttp_mode')), findsNothing);
-
-      // Protocol picker only contains 自动 / XHTTP / Mieru (even with cfPolicy opt_in).
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_protocol')));
-      expect(find.text('自动'), findsWidgets);
-      expect(find.text('XHTTP'), findsOneWidget);
-      expect(find.text('Mieru'), findsOneWidget);
-      expect(find.text('XHTTP-H3'), findsNothing);
-      expect(find.text('XHTTP-CF'), findsNothing);
-      await tapVisible(tester, find.text('XHTTP').last);
-      expect(find.byKey(const Key('outbound_sheet_xhttp_mode')), findsOneWidget);
-
-      // Verify all 5 XHTTP 传输来源 options including HTTP/3.
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_xhttp_mode')));
-      expect(find.text('跟随节点默认'), findsWidgets);
-      expect(find.text('本节点直连'), findsOneWidget);
-      expect(find.text('HTTP/3'), findsOneWidget);
-      expect(find.text('CF 代理'), findsOneWidget);
-      expect(find.text('分离前门'), findsOneWidget);
-      await tapVisible(tester, find.text('HTTP/3').last);
-
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-      expect(savedResult?.profile.protocol, 'xhttp');
-      expect(savedResult?.profile.xhttpMode, 'h3');
-
-      // Reopen with Mieru -> XHTTP mode picker hidden.
-      savedResult = null;
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_protocol')));
-      await tapVisible(tester, find.text('Mieru').last);
+      expect(find.byKey(const Key('outbound_sheet_protocol')), findsNothing);
       expect(find.byKey(const Key('outbound_sheet_xhttp_mode')), findsNothing);
       Navigator.of(
         tester.element(find.byType(MyPlanOutboundProfileSheet)),
@@ -752,8 +906,8 @@ void main() {
       );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.text('XHTTP'), findsOneWidget);
-      expect(find.text('HTTP/3'), findsOneWidget);
+      expect(find.text('XHTTP'), findsNothing);
+      expect(find.text('HTTP/3'), findsNothing);
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
       expect(savedResult?.profile.protocol, 'xhttp');
       expect(savedResult?.profile.xhttpMode, 'h3');
@@ -771,13 +925,13 @@ void main() {
       );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.text('XHTTP'), findsOneWidget);
-      expect(find.text('CF 代理'), findsOneWidget);
+      expect(find.text('XHTTP'), findsNothing);
+      expect(find.text('CF 代理'), findsNothing);
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
       expect(savedResult?.profile.protocol, 'xhttp');
       expect(savedResult?.profile.xhttpMode, 'cf_cdn');
 
-      // Verify chain summary includes HTTP/3 label for xhttpMode == 'h3'.
+      // A saved preference does not establish the active transport.
       late MyPlanRoutingStrings zhStrings;
       await tester.pumpWidget(
         TestApp(
@@ -806,7 +960,7 @@ void main() {
         externalNodes: const [],
         strings: zhStrings,
       );
-      expect(summary, contains('XHTTP (HTTP/3)'));
+      expect(summary, isNot(contains('XHTTP')));
     },
   );
 
@@ -1405,11 +1559,7 @@ void main() {
           formatMyPlanEntryKindLabel(kind, isZh: isZh),
         for (final proto in myPlanRoutingTreeProtocols)
           formatMyPlanProtocolLabel(proto),
-        for (final proto in myPlanOutboundSelectableProtocols)
-          formatMyPlanProtocolLabel(proto),
         for (final mode in kMyPlanOutboundXhttpModes)
-          formatMyPlanXhttpModeLabel(mode, isZh: isZh),
-        for (final mode in myPlanOutboundXhttpModeOptions)
           formatMyPlanXhttpModeLabel(mode, isZh: isZh),
         for (final mode in myPlanRoutingTreeExitModes)
           formatMyPlanExitModeLabel(mode),

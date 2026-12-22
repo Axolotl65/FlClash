@@ -54,6 +54,11 @@ class GoBuilder {
         );
         final staged = p.join(stagingDir.path, fileName);
         try {
+          await runCommandStream('go', [
+            'run',
+            './cmd/dialoverlay',
+            stagingDir.absolute.path,
+          ], workingDirectory: _corePath);
           await runCommandStream(
             'go',
             _buildArguments(target, outFile: staged),
@@ -94,7 +99,11 @@ class GoBuilder {
     '-trimpath',
     '-ldflags=${_ldflags()}',
     '-tags=${config.tags}',
-    if (outFile != null) ...['-o', outFile],
+    if (outFile != null) ...[
+      '-overlay=${p.join(p.dirname(p.absolute(outFile)), 'overlay.json')}',
+      '-o',
+      outFile,
+    ],
     _mainPackage,
   ];
 
@@ -142,6 +151,7 @@ class GoBuilder {
       final goWorkSum = p.join(p.dirname(goWork), 'go.work.sum');
       if (File(goWorkSum).existsSync()) inputs.add(goWorkSum);
     }
+    inputs.add(p.join(_corePath, 'cmd', 'dialoverlay', 'main.go'));
     inputs.addAll(harnessInputs);
 
     builder.addFiles(inputs);

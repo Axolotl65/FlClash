@@ -172,7 +172,7 @@ func loadConfigWithBase(base *SetupBase, configPath string) (*config.Config, err
 	if err := writeConfigDocument(configPath, document); err != nil {
 		return nil, err
 	}
-	cfg, err := config.ParseRawConfig(raw)
+	cfg, err := parseCfConfig(raw)
 	if err != nil {
 		return nil, err
 	}

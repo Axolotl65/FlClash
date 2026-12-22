@@ -35,7 +35,8 @@ abstract class CoreHandlerInterface {
     return await handleWatch(
       onStart: () {
         commonPrint.log(
-          'Invoke method ${method.wireName} ${DateTime.now()} $arguments',
+          'Invoke method ${method.wireName} ${DateTime.now()} '
+          '${method == CoreMethod.cfQuality || method == CoreMethod.cfProbe || method == CoreMethod.cfCandidate ? '' : arguments}',
         );
       },
       function: () => invokeMethod(
@@ -194,11 +195,68 @@ abstract class CoreHandlerInterface {
     return _find(CoreMethod.proxyDefinition, _json, arguments: {'name': name});
   }
 
-  Future<Delay> testDelay(TestDelayParams params) {
+  Future<Map<String, dynamic>> cfQuality(String scope, List<String> names) =>
+      _query(
+        CoreMethod.cfQuality,
+        _json,
+        arguments: {'scope': scope, 'names': names},
+      );
+
+  Future<Map<String, dynamic>> cfPhysicalProbe({
+    required String ip,
+    required String sni,
+    required String host,
+    required int port,
+    required Duration timeout,
+    int bytes = 0,
+  }) => _query(
+    CoreMethod.cfProbe,
+    _json,
+    arguments: {
+      'ip': ip,
+      'sni': sni,
+      'host': host,
+      'port': port,
+      'timeout': timeout.inMilliseconds,
+      'bytes': bytes,
+    },
+    timeout: timeout + const Duration(seconds: 2),
+  );
+
+  Future<({bool accepted, bool previousHealthy})> checkCfCandidate({
+    required String name,
+    required String plan,
+    required int revision,
+    required String? upload,
+    required String? download,
+    required String url,
+    required int timeout,
+  }) => _query(
+    CoreMethod.cfCandidate,
+    (data) {
+      final result = _json(data);
+      return (
+        accepted: result['accepted'] as bool,
+        previousHealthy: result['previousHealthy'] as bool,
+      );
+    },
+    arguments: {
+      'name': name,
+      'plan': plan,
+      'revision': revision,
+      'upload': upload,
+      'download': download,
+      'url': url,
+      'timeout': timeout,
+    },
+    timeout: Duration(milliseconds: timeout) + const Duration(seconds: 3),
+  );
+
+  Future<Delay> testDelay(TestDelayParams params, {bool verifyHttps = false}) {
     return _query(
       CoreMethod.proxyTestDelay,
       _model(Delay.fromJson),
-      arguments: params.toJson(),
+      arguments: {...params.toJson(), if (verifyHttps) 'verify-https': true},
       timeout: delayTestGuardDuration,
     );
   }

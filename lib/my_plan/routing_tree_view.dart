@@ -300,6 +300,7 @@ class _MyPlanRoutingTreeSectionState
     final result = await showFormSheet<MyPlanOutboundProfileEditResult>(
       context: context,
       builder: (_) => MyPlanOutboundProfileSheet(
+        advanced: widget.isAdvancedMode,
         tree: _tree,
         nodes: _effectiveNodes,
         externalNodes: _externalNodes,

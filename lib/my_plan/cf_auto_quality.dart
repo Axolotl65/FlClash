@@ -1,29 +1,43 @@
-import 'package:fl_clash/enum/enum.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cf_directions.dart';
 
-/// Only new dials count. Traffic updates and close events are never samples.
+/// Compare only like-for-like delay results. Dial evidence from multiple
+/// destinations is required before scanning candidate addresses.
 class CfAutoQuality {
-  int _badDials = 0;
-  int _badDelays = 0;
+  final _history = <int>[];
+  int _bad = 0;
+  DateTime? _last;
 
-  bool dial(ConnectionFailureKind? failure) {
-    _badDials = switch (failure) {
-      ConnectionFailureKind.timeout ||
-      ConnectionFailureKind.unreachable ||
-      ConnectionFailureKind.refused => _badDials + 1,
-      _ => 0,
-    };
-    return _badDials >= 3;
+  int? get baseline {
+    if (_history.length < 5 ||
+        DateTime.now().difference(_last!) > const Duration(minutes: 3)) {
+      return null;
+    }
+    final ordered = _history.toList()..sort();
+    return ordered[ordered.length ~/ 2];
   }
 
-  static bool degradedDelay(int milliseconds) =>
-      milliseconds == -1 || milliseconds > 1000;
-
   bool delay(int milliseconds) {
-    _badDelays = degradedDelay(milliseconds) ? _badDelays + 1 : 0;
-    return _badDelays >= 3;
+    final now = DateTime.now();
+    if (_last != null && now.difference(_last!) > const Duration(minutes: 3)) {
+      _history.clear();
+      _bad = 0;
+    }
+    _last = now;
+    final base = baseline;
+    if (milliseconds < 0 ||
+        (base != null &&
+            milliseconds >= 2 * base &&
+            milliseconds >= base + 150)) {
+      return ++_bad >= 3;
+    }
+    _bad = 0;
+    if (milliseconds > 0) {
+      if (_history.length == 8) _history.removeAt(0);
+      _history.add(milliseconds);
+    }
+    return false;
   }
 }
 
@@ -36,11 +50,11 @@ class CfAutoBudget {
   final String _key;
 
   bool due(DateTime now, {required bool degraded}) {
+    if (!degraded) return false;
     final last = _prefs.getInt(_key);
     if (last == null) return true;
-    return degraded &&
-        now.millisecondsSinceEpoch - last >=
-            const Duration(days: 1).inMilliseconds;
+    return now.millisecondsSinceEpoch - last >=
+        const Duration(days: 1).inMilliseconds;
   }
 
   Future<void> start(DateTime now) async {

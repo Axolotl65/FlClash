@@ -94,6 +94,14 @@ func handleTestDelay(params *TestDelayParams) *Delay {
 	}
 	defer delayTestSlots.release()
 
+	if params.VerifyHTTPS {
+		elapsed, err := cfRouteQuality(proxy, url, timeout.Milliseconds())
+		if err == nil {
+			result.Value = int32(max(1, elapsed.Milliseconds()))
+		}
+		return result
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	delay, err := proxy.URLTest(ctx, url, anyDelayTestStatus)

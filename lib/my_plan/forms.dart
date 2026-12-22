@@ -268,15 +268,15 @@ class _MyPlanPortsFormSheetState extends ConsumerState<MyPlanPortsFormSheet> {
 class MyPlanClientChainFormSheet extends ConsumerStatefulWidget {
   final MyPlanSession session;
   final MyPlanClientChain initialChain;
-  final List<MyPlanNodeSummary> nodes;
   final List<MyPlanNodePlans> nodePlans;
+  final bool isAdvancedMode;
 
   const MyPlanClientChainFormSheet({
     super.key,
     required this.session,
     required this.initialChain,
-    required this.nodes,
     required this.nodePlans,
+    required this.isAdvancedMode,
   });
 
   @override
@@ -299,7 +299,7 @@ class _MyPlanClientChainFormSheetState
   void initState() {
     super.initState();
     _enabled = widget.initialChain.enabled;
-    final entries = _candidateNodes('edge');
+    final entries = _candidateEntries();
     _entryNodeId = _pickId(
       widget.initialChain.entryNodeId,
       entries.map((n) => n.nodeId).toList(),
@@ -319,27 +319,29 @@ class _MyPlanClientChainFormSheetState
     super.dispose();
   }
 
-  List<MyPlanNodeSummary> _candidateNodes(String role) {
-    return [
-      for (final node in widget.nodes)
-        if (node.role == role) node,
-    ];
-  }
+  List<MyPlanNodePlans> _candidateEntries() => [
+    for (final node in widget.nodePlans)
+      if (node.role == 'edge' && node.canActAsEntry && node.availablePlans.any(_isEntryPlan))
+        node,
+  ];
 
-  List<MyPlanNodeSummary> _candidateExits() {
-    return [
-      for (final node in _candidateNodes('egress'))
-        if (node.nodeId != _entryNodeId) node,
-    ];
-  }
+  List<MyPlanNodePlans> _candidateExits() => [
+    for (final node in widget.nodePlans)
+      if (node.nodeId != _entryNodeId &&
+          node.canActAsEgress &&
+          node.exitPlanOptions.isNotEmpty)
+        node,
+  ];
+
+  bool _isEntryPlan(MyPlanNodePlanOption plan) =>
+      plan.userProtocol == 'xhttp' || plan.userProtocol == 'mieru';
 
   List<MyPlanNodePlanOption> _plansFor(String nodeId) {
-    for (final entry in widget.nodePlans) {
-      if (entry.nodeId == nodeId) {
-        return [
-          for (final plan in entry.plans)
-            if (plan.enabledForUsers) plan,
-        ];
+    for (final node in widget.nodePlans) {
+      if (node.nodeId == nodeId) {
+        return nodeId == _entryNodeId
+            ? node.availablePlans.where(_isEntryPlan).toList()
+            : node.exitPlanOptions;
       }
     }
     return const [];
@@ -357,13 +359,14 @@ class _MyPlanClientChainFormSheetState
     if (plans.any((plan) => plan.id == current)) {
       return current;
     }
-    return plans.firstOrNull?.id ?? '';
+    final selected = plans.where((plan) => plan.selected).singleOrNull;
+    return selected?.id ?? plans.firstOrNull?.id ?? '';
   }
 
   String _nodeLabel(String nodeId) {
-    for (final node in widget.nodes) {
+    for (final node in widget.nodePlans) {
       if (node.nodeId == nodeId) {
-        return node.name;
+        return node.nodeName;
       }
     }
     return nodeId;
@@ -433,7 +436,7 @@ class _MyPlanClientChainFormSheetState
   @override
   Widget build(BuildContext context) {
     final myPlanL10n = context.myPlanL10n;
-    final entryNodes = _candidateNodes('edge');
+    final entryNodes = _candidateEntries();
     final exitNodes = _candidateExits();
     final entryPlans = _plansFor(_entryNodeId);
     final exitPlans = _plansFor(_exitNodeId);
@@ -453,7 +456,7 @@ class _MyPlanClientChainFormSheetState
             ),
           ],
         ),
-        if (_enabled && entryNodes.isNotEmpty && exitNodes.isNotEmpty) ...[
+        if (_enabled && entryNodes.isNotEmpty) ...[
           const SizedBox(height: 16),
           generateSection(
             items: [
@@ -472,7 +475,7 @@ class _MyPlanClientChainFormSheetState
                   _exitPlanId = _pickPlanId(_exitNodeId, _exitPlanId);
                 }),
               ),
-              if (entryPlans.isNotEmpty)
+              if (widget.isAdvancedMode && entryPlans.length > 1)
                 ListItem<String>.options(
                   title: Text(myPlanL10n.clientChainEntryPlan),
                   options: [for (final plan in entryPlans) plan.id],
@@ -480,17 +483,18 @@ class _MyPlanClientChainFormSheetState
                   textBuilder: (id) => _planLabel(_entryNodeId, id),
                   onChanged: (value) => setState(() => _entryPlanId = value),
                 ),
-              ListItem<String>.options(
-                title: Text(myPlanL10n.clientChainExitNode),
-                options: [for (final node in exitNodes) node.nodeId],
-                value: _exitNodeId,
-                textBuilder: _nodeLabel,
-                onChanged: (value) => setState(() {
-                  _exitNodeId = value;
-                  _exitPlanId = _pickPlanId(value, _exitPlanId);
-                }),
-              ),
-              if (exitPlans.isNotEmpty)
+              if (exitNodes.isNotEmpty)
+                ListItem<String>.options(
+                  title: Text(myPlanL10n.clientChainExitNode),
+                  options: [for (final node in exitNodes) node.nodeId],
+                  value: _exitNodeId,
+                  textBuilder: _nodeLabel,
+                  onChanged: (value) => setState(() {
+                    _exitNodeId = value;
+                    _exitPlanId = _pickPlanId(value, _exitPlanId);
+                  }),
+                ),
+              if (widget.isAdvancedMode && exitPlans.length > 1)
                 ListItem<String>.options(
                   title: Text(myPlanL10n.clientChainExitPlan),
                   options: [for (final plan in exitPlans) plan.id],
@@ -501,6 +505,7 @@ class _MyPlanClientChainFormSheetState
             ],
           ),
         ],
+        if (_enabled && exitNodes.isEmpty) Text(myPlanL10n.clientChainUnavailable),
         Builder(
           builder: (bodyContext) =>
               SizedBox(height: bodyContext.bottomInset),
@@ -730,6 +735,71 @@ class _MyPlanServerRouterFormSheetState
               SizedBox(height: bodyContext.bottomInset),
         ),
       ],
+    );
+  }
+}
+
+class MyPlanConnectionPlanRow extends StatelessWidget {
+  final MyPlanNodePlans node;
+  final ValueChanged<String> onChanged;
+
+  const MyPlanConnectionPlanRow({
+    super.key,
+    required this.node,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final plans = node.availablePlans;
+    final labels = {for (final plan in plans) plan.id: plan.label};
+    final recommended = labels[node.defaultPlanId];
+    final invalidSelection = node.hasMissingPlans ||
+        node.plans.any((plan) => plan.selected && !plan.enabledForUsers);
+    final selected = invalidSelection
+        ? null
+        : plans.where((plan) => plan.selected).singleOrNull;
+    if (node.fixedPlanId != null && plans.isNotEmpty) {
+      return ListItem(
+        title: Text(node.nodeName),
+        subtitle: Text('${zh ? '管理员指定' : 'Fixed'} ${plans.single.label}'),
+      );
+    }
+    if (plans.length <= 1) {
+      final reset = node.fixedPlanId == null &&
+          !node.followsDefault &&
+          selected == null;
+      return ListItem(
+        title: Text(node.nodeName),
+        subtitle: Text(
+          plans.singleOrNull?.label ?? (zh ? '暂无可用方案' : 'No available plans'),
+        ),
+        trailing: reset
+            ? TextButton(
+                onPressed: () => onChanged(''),
+                child: Text(zh ? '恢复默认' : 'Reset'),
+              )
+            : null,
+      );
+    }
+    return ListItem<String?>.options(
+      title: Text(node.nodeName),
+      subtitle: recommended == null
+          ? null
+          : Text('${zh ? '推荐' : 'Recommended'} $recommended'),
+      options: ['', ...labels.keys],
+      value: node.followsDefault ? '' : selected?.id,
+      textBuilder: (id) {
+        if (id == '') {
+          if (recommended == null) return zh ? '跟随默认' : 'Default';
+          return zh ? '跟随推荐' : 'Auto';
+        }
+        return labels[id] ?? (zh ? '需要重新选择' : 'Choose again');
+      },
+      onChanged: (id) {
+        if (id != null) onChanged(id);
+      },
     );
   }
 }

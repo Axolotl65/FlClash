@@ -106,7 +106,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
 
   Future<void> _restoreRememberedCredentials() async {
     final container = ProviderScope.containerOf(context, listen: false);
-    final trustState = await MyPlanDeviceTrustStore.instance.load();
+    final login = ref.read(myPlanSessionProvider.notifier);
+    final trustState = await login.loadTrust();
     if (!mounted) return;
     if (trustState.wipePending && !trustState.trustedDevice) {
       await wipeUntrustedMyPlanProfilesWithContainer(container);
@@ -135,15 +136,12 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     if (_usernameController.text.isEmpty && savedUsername.isNotEmpty) {
       _usernameController.text = savedUsername;
     }
-    final savedSession = trustState.savedSession;
-    if (trustState.trustedDevice &&
-        savedSession != null &&
-        !_isSigningIn &&
+    if (!_isSigningIn &&
         _pendingMfaChallenge == null &&
         ref.read(myPlanSessionProvider) == null) {
       _applyingLoginResult = true;
       try {
-        ref.read(myPlanSessionProvider.notifier).signIn(savedSession);
+        login.restoreTrustedSession(trustState);
       } finally {
         _applyingLoginResult = false;
       }
@@ -240,6 +238,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       _passwordController.clear();
       return;
     }
+    ref.read(myPlanSessionProvider.notifier).cancelRestore();
     setState(() {
       _isSigningIn = true;
       _errorMessage = null;
@@ -857,11 +856,42 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     }
   }
 
+  Future<void> _saveConnectionPlan(
+    MyPlanSession session,
+    String nodeId,
+    String id,
+    Profile? matchedProfile,
+  ) async {
+    if (_isSyncing || _isAddingProfile) return;
+    final sync = _routingSync;
+    setState(() {
+      _isSyncing = true;
+      _syncError = null;
+    });
+    try {
+      await ref
+          .read(myPlanRepositoryProvider)
+          .saveConnectionPlan(session, nodeId, id);
+      if (!mounted || sync != _routingSync) return;
+      ref.invalidate(myPlanConnectionMethodsProvider(session));
+      ref.invalidate(myPlanRoutingTreeProvider(session));
+      await _syncMatchedProfile(session, matchedProfile);
+    } on DioException {
+      if (mounted && sync == _routingSync) {
+        setState(() => _syncError = context.myPlanL10n.syncChangesFailed);
+      }
+    } finally {
+      if (mounted && sync == _routingSync) {
+        setState(() => _isSyncing = false);
+      }
+    }
+  }
+
   Future<void> _openClientChainSheet(
     MyPlanSession session,
     MyPlanClientChain? chain,
-    List<MyPlanNodeSummary> nodes,
     List<MyPlanNodePlans> nodePlans,
+    bool isAdvancedMode,
     Profile? matchedProfile,
   ) async {
     final saved = await showFormSheet<bool>(
@@ -869,8 +899,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       builder: (_) => MyPlanClientChainFormSheet(
         session: session,
         initialChain: chain ?? const MyPlanClientChain(enabled: false),
-        nodes: nodes,
         nodePlans: nodePlans,
+        isAdvancedMode: isAdvancedMode,
       ),
     );
     if (saved == true && mounted) {
@@ -1200,14 +1230,14 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   String _chainSubtitle(
     MyPlanL10n myPlanL10n,
     MyPlanClientChain? chain,
-    List<MyPlanNodeSummary> nodes,
+    List<MyPlanNodePlans> nodes,
   ) {
     if (chain == null || !chain.enabled) {
       return myPlanL10n.clientChainDisabled;
     }
     String nameOf(String id) {
       for (final node in nodes) {
-        if (node.nodeId == id) return node.name;
+        if (node.nodeId == id) return node.nodeName;
       }
       return id;
     }
@@ -1454,7 +1484,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         .length;
     final edgeNodes = [
       for (final node in dashboard.nodes)
-        if (node.role == 'edge') node,
+        if (node.role == 'edge' && node.canActAsEntry) node,
     ];
 
     return Center(
@@ -1855,14 +1885,14 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         ListItem(
           leading: const GlyphIcon(AppGlyphs.swap),
           title: Text(myPlanL10n.clientChain),
-          subtitle: Text(_chainSubtitle(myPlanL10n, chain, dashboard.nodes)),
+          subtitle: Text(_chainSubtitle(myPlanL10n, chain, nodePlans)),
           trailing: const GlyphIcon(AppGlyphs.chevronForward),
           onTap: () => unawaited(
             _openClientChainSheet(
               session,
               chain,
-              dashboard.nodes,
               nodePlans,
+              isAdvancedMode,
               matchedProfile,
             ),
           ),
@@ -2036,6 +2066,23 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           connectionSection,
+          if (isAdvancedMode && nodePlans.any((node) => node.canActAsEntry && node.plans.isNotEmpty))
+            generateSection(
+              title: routingStrings.isZh ? '节点方案' : 'Connection plans',
+              items: [
+                for (final node in nodePlans)
+                  if (node.canActAsEntry && node.plans.isNotEmpty)
+                    MyPlanConnectionPlanRow(
+                      node: node,
+                      onChanged: (id) => _saveConnectionPlan(
+                        session,
+                        node.nodeId,
+                        id,
+                        matchedProfile,
+                      ),
+                    ),
+              ],
+            ),
           listsAndLocalSection,
           ?portsSection,
           ?androidAppsSection,

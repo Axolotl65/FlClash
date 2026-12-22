@@ -1536,7 +1536,6 @@ class _MyPlanRoutingMindmapCanvasState
           title: strings.formatExitNodeLabel(
             node.name,
             isEdgeAsEgress: node.isEdgeActingAsEgress,
-            hasSocks5Egress: node.hasSocks5Egress,
           ),
           subtitle: node.hasTelemetry
               ? null

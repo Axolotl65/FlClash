@@ -79,21 +79,17 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
     bool importing = false,
     bool restore = false,
   }) async {
-    final session = ref.read(myPlanSessionProvider);
-    final dashboard = session == null ? null : myPlanDashboardProvider(session);
-    final matched =
-        dashboard != null &&
-        ref.exists(dashboard) &&
-        ref.read(dashboard).value?.mihomoSubscriptionUrl?.toString() ==
-            profile.url;
+    final login = ref.read(myPlanSessionProvider.notifier);
+    var current = ref.read(myPlanSessionProvider);
     final id = profile.id;
     final request = _requests[id] = Object();
     final store = ref.read(myPlanProfileIntegrityStoreProvider);
     final original = ref.read(profilesProvider).getProfile(id);
     void checkCurrent() {
+      current ??= login.restoredSession;
       final latest = ref.read(profilesProvider).getProfile(id);
       if (_requests[id] != request ||
-          session != ref.read(myPlanSessionProvider) ||
+          current != ref.read(myPlanSessionProvider) ||
           (!importing &&
               (latest == null ||
                   latest.url != profile.url ||
@@ -106,8 +102,40 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
 
     try {
       final previous = await store.load(id);
-      final managed = matched || previous?.url == profile.url;
-      if (!managed) {
+      final tracked = previous?.url == profile.url;
+      if (tracked) checkCurrent();
+      final trust = current == null && tracked && !importing
+          ? await login.loadTrust()
+          : null;
+      if (trust != null) checkCurrent();
+      final session =
+          current ?? (trust == null ? null : login.trustedSession(trust));
+      final dashboard = session == null
+          ? null
+          : myPlanDashboardProvider(session);
+      MyPlanDashboard? dashboardValue;
+      if (dashboard != null && ref.exists(dashboard)) {
+        dashboardValue = ref.read(dashboard).value;
+      }
+      if (tracked &&
+          previous?.accountKey.isEmpty == true &&
+          dashboard != null &&
+          dashboardValue == null) {
+        final dashboardSubscription = ref.container.listen(
+          dashboard,
+          (_, _) {},
+        );
+        try {
+          dashboardValue = await ref.read(dashboard.future);
+        } catch (_) {
+          // A dashboard failure leaves this profile unverified as managed.
+        } finally {
+          dashboardSubscription.close();
+        }
+      }
+      final matched =
+          dashboardValue?.mihomoSubscriptionUrl?.toString() == profile.url;
+      if (!matched && !tracked) {
         return (
           profile: await profile.update(validate: validate),
           alreadyApplied: false,
@@ -122,6 +150,11 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           previous.accountKey.isNotEmpty &&
           previous.accountKey != account) {
         throw StateError('Subscription belongs to another account');
+      }
+      if (trust != null) {
+        login.restoreTrustedSession(trust);
+        current = session;
+        checkCurrent();
       }
       var version = '';
       var digest = '';

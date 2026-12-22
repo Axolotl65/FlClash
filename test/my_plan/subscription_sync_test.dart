@@ -6,6 +6,7 @@ import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/deployment_trial.dart';
+import 'package:fl_clash/my_plan/device_trust.dart';
 import 'package:fl_clash/my_plan/models.dart';
 import 'package:fl_clash/my_plan/profile_integrity.dart';
 import 'package:fl_clash/my_plan/state.dart';
@@ -26,6 +27,13 @@ class _TrialCore extends Mock implements CoreHandlerInterface {}
 class _TrialSetup extends SetupAction {
   bool succeeds = true;
   int calls = 0;
+
+  @override
+  Future<bool> applyProfile({
+    bool silence = false,
+    bool force = false,
+    Future<void> Function()? preloadInvoke,
+  }) async => succeeds;
 
   @override
   Future<bool> fullSetup() async {
@@ -60,6 +68,9 @@ void main() {
   late _TrialCore core;
   late _TrialSetup setup;
   late List<HttpRequest> trialRequests;
+  late ProviderSubscription dashboardSubscription;
+  Completer<void>? dashboardGate;
+  var dashboardRequests = 0;
 
   setUp(() async {
     final overrides = HttpOverrides.current;
@@ -80,6 +91,8 @@ void main() {
     status = 200;
     version = v1;
     trialRequests = [];
+    dashboardGate = null;
+    dashboardRequests = 0;
     server.listen((request) async {
       if (request.uri.path.startsWith('/api/v1/user/deployment-plans')) {
         trialRequests.add(request);
@@ -108,8 +121,10 @@ void main() {
         myPlanProfileBytesReaderProvider.overrideWithValue(
           (p) async => (await p.file).readAsBytes(),
         ),
-        dashboard.overrideWith(
-          (_) async => MyPlanDashboard(
+        dashboard.overrideWith((_) async {
+          dashboardRequests++;
+          await dashboardGate?.future;
+          return MyPlanDashboard(
             usage: MyPlanUsage(
               periodUsedBillableBytes: 0,
               periodQuotaBillableBytes: null,
@@ -119,14 +134,14 @@ void main() {
               resetDay: null,
             ),
             mihomoSubscriptionUrl: url,
-          ),
-        ),
+          );
+        }),
       ],
     );
     addTearDown(container.dispose);
     globalState.container = container;
     container.read(myPlanSessionProvider.notifier).signIn(alice);
-    container.listen(dashboard, (_, _) {});
+    dashboardSubscription = container.listen(dashboard, (_, _) {});
     await container.read(dashboard.future);
     sync = container.read(myPlanSubscriptionSyncProvider.notifier);
   });
@@ -199,6 +214,28 @@ void main() {
     },
   );
 
+  test('trial refresh keeps explicit picks and leaves default groups unset', () async {
+    final session = MyPlanSession(
+      server: Uri.parse(profile.url), username: alice.username,
+      userAccessToken: alice.userAccessToken, plan: null,
+    );
+    container.read(myPlanSessionProvider.notifier).signIn(session);
+    final trial = DeploymentTrial(
+      planId: 'trial', revision: 1, nodeId: 'edge', name: 'Edge',
+      expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+      managedAvailable: true,
+    );
+    final action = container.read(activeTrialProvider.notifier);
+    await action.enter(session, trial);
+    final id = container.read(currentProfileProvider)!.id;
+    expect(container.read(selectedMapProvider), isEmpty);
+    container.read(profilesActionProvider.notifier).setSelection(id, 'test', 'direct');
+    version = v2;
+    await action.enter(session, trial);
+    expect(container.read(currentProfileProvider)!.id, id);
+    expect(container.read(selectedMapProvider), {'test': 'direct'});
+  });
+
   test('a missing trial file clears the saved trial after restart', () async {
     final session = MyPlanSession(
       server: Uri.parse(profile.url),
@@ -239,6 +276,80 @@ void main() {
     return result.alreadyApplied;
   }
 
+  Future<void> coldStart(MyPlanSession saved) async {
+    await MyPlanDeviceTrustStore.instance.saveTrustedSession(saved);
+    container = ProviderContainer(
+      overrides: [
+        profilesProvider.overrideWith(() => TestProfiles([profile])),
+        myPlanProfileBytesReaderProvider.overrideWithValue(
+          (p) async => (await p.file).readAsBytes(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    globalState.container = container;
+    sync = container.read(myPlanSubscriptionSyncProvider.notifier);
+    expect(container.read(myPlanSessionProvider), isNull);
+  }
+
+  test(
+    'first managed refresh restores a trusted owner until sign-out',
+    () async {
+      await refresh();
+      await coldStart(alice);
+      version = v2;
+      await refresh();
+      expect(container.read(myPlanSessionProvider)?.username, alice.username);
+      expect(await yaml.readAsString(), contains(v2));
+      container.read(myPlanSessionProvider.notifier).signOut();
+      await expectLater(refresh(), throwsStateError);
+      expect(container.read(myPlanSessionProvider), isNull);
+    },
+  );
+
+  test('untracked refresh leaves a saved account signed out', () async {
+    await coldStart(alice);
+    await refresh();
+    expect(container.read(myPlanSessionProvider), isNull);
+    expect(await MyPlanProfileIntegrityStore().load(profile.id), isNull);
+  });
+
+  test(
+    'manual sign-in and sign-out take precedence over startup reads',
+    () async {
+      await refresh();
+      await coldStart(alice);
+      final login = container.read(myPlanSessionProvider.notifier);
+      final trust = login.loadTrust();
+      expect(login.loadTrust(), same(trust));
+      final pending = expectLater(refresh(), throwsStateError);
+      login.signIn(bob);
+      login.restoreTrustedSession(await trust);
+      await pending;
+      expect(container.read(myPlanSessionProvider), same(bob));
+      await coldStart(alice);
+      final cancelled = refresh();
+      container.read(myPlanSessionProvider.notifier).signOut();
+      await expectLater(cancelled, throwsStateError);
+      expect(container.read(myPlanSessionProvider), isNull);
+    },
+  );
+
+  test('cold refresh rejects another owner and untrusted storage', () async {
+    await refresh();
+    await coldStart(bob);
+    await expectLater(refresh(), throwsStateError);
+    expect(container.read(myPlanSessionProvider), isNull);
+    await coldStart(alice);
+    await (await SharedPreferences.getInstance()).setBool(
+      myPlanTrustedDevicePrefKey,
+      false,
+    );
+
+    await expectLater(refresh(), throwsStateError);
+    expect(container.read(myPlanSessionProvider), isNull);
+  });
+
   test(
     'persists only a confirmed apply and keeps retrying after failures',
     () async {
@@ -265,6 +376,59 @@ void main() {
       final current = await sync.candidate(profile);
       expect(current?.downloadedVersion, v2);
       expect(current?.appliedVersion, v1);
+    },
+  );
+
+  test(
+    'does not wait for dashboard when importing an untracked profile',
+    () async {
+      dashboardSubscription.close();
+      final imported = Profile.normal(label: 'External', url: profile.url);
+
+      final result = await sync.download(
+        imported,
+        importing: true,
+        validate: (_, _) async => null,
+      );
+
+      expect(result.profile.url, imported.url);
+      expect(dashboardRequests, 1);
+    },
+  );
+
+  test(
+    'loads the current account dashboard before binding a legacy managed profile',
+    () async {
+      dashboardGate = Completer<void>();
+      dashboardSubscription.close();
+      final dashboard = myPlanDashboardProvider(alice);
+      container.invalidate(dashboard);
+      await MyPlanProfileIntegrityStore().save(
+        MyPlanProfileBaseline(
+          profileId: profile.id,
+          url: profile.url,
+          label: profile.label,
+          yamlSha256: '',
+          metaDigest: computeProfileMetaDigest(profile),
+          accountKey: '',
+          downloadedVersion: '',
+          appliedVersion: '',
+          remoteTreeUpdatedAt: '',
+          syncedAtIso: '',
+        ),
+      );
+
+      final download = sync.download(profile, validate: (_, _) async => null);
+      await Future<void>.delayed(Duration.zero);
+      expect(dashboardRequests, 2);
+      dashboardGate!.complete();
+      final result = await download;
+
+      expect(result.profile.url, profile.url);
+      expect(
+        (await MyPlanProfileIntegrityStore().load(profile.id))?.accountKey,
+        myPlanAccountKey(alice),
+      );
     },
   );
 

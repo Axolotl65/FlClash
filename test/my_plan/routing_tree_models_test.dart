@@ -341,13 +341,30 @@ void main() {
               'global_mode': 'off',
               'node_modes': {},
             },
+            'node_options': [
+              {
+                'node_id': 'edge_jp',
+                'default_plan_id': 'local',
+                'entry_plans': [
+                  {
+                    'id': 'local',
+                    'label': 'Local',
+                    'inbound_id': 'primary',
+                    'protocol': 'xhttp',
+                    'allow_custom_sources': true,
+                    'allow_external_relay': true,
+                  },
+                ],
+              },
+            ],
             'outbound_profiles': [
               {
                 'id': 'ob-main',
                 'name': 'JP 主线',
                 'entry_kind': 'managed',
                 'entry_id': 'edge_jp',
-                'protocol': 'xhttp',
+                'protocol': 'auto',
+                'entry_plan_id': 'local',
                 'exit_mode': 'direct',
               },
               {
@@ -355,7 +372,12 @@ void main() {
                 'name': 'JP -> US 安全',
                 'entry_kind': 'managed',
                 'entry_id': 'edge_jp',
-                'protocol': 'xhttp',
+                'protocol': 'auto',
+                'xhttp_directions': {
+                  'inbound_id': 'primary',
+                  'upload': {'plan_id': 'local'},
+                  'download': {'address': 'relay.example', 'port': 8443},
+                },
                 'exit_mode': 'egress',
                 'exit_kind': 'managed',
                 'exit_id': 'edge_us',
@@ -414,6 +436,7 @@ void main() {
       expect(dash.nodes.single.hasSocks5Egress, isTrue);
 
       final loaded = await api.routingTree(session);
+      expect(loaded.nodeOptions.single.entryPlans!.single.allowExternalRelay, isTrue);
       expect(loaded.sceneOf('AI-Anthropic').outboundId, 'ob-claude');
       expect(loaded.outboundById('ob-claude')?.egressFallbackEnabled, isFalse);
       expect(loaded.customRuleGroups.single.id, 'custom-ai-srs');
@@ -427,6 +450,11 @@ void main() {
       final sent = lastPutBody! as Map<String, Object?>;
       expect(sent['custom_rule_groups'], hasLength(1));
       expect(sent['outbound_profiles'], hasLength(2));
+      expect(sent.containsKey('node_options'), isFalse);
+      expect(saved.defaultOutbound?.transport.planId, 'local');
+      final chain = saved.outboundById('ob-claude')!;
+      expect(chain.transport.directions?.download.address, 'relay.example');
+      expect(chain.exitId, 'edge_us');
 
       expect(
         () => api.deleteExternalNode(session, 'ext_busy'),

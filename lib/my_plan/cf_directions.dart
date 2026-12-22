@@ -253,6 +253,7 @@ void applyCloudflareServerOverridesToRawConfig({
 enum CfApplyResult {
   stale,
   unchanged,
+  rejected,
   applied,
   verified,
   failed,
@@ -271,6 +272,7 @@ Future<CfApplyResult> commitCfChoice({
   required Future<bool> Function(CfPreference) running,
   required Future<bool?> Function(CfPreference) apply,
   required Future<bool?> Function() verify,
+  Future<({bool accepted, bool previousHealthy})> Function()? checkCandidate,
 }) async {
   if (!current(previous)) return CfApplyResult.stale;
   final sameAddress =
@@ -278,6 +280,18 @@ Future<CfApplyResult> commitCfChoice({
   // A failed manual apply keeps the preference, not a receipt from the core.
   final alreadyApplied = sameAddress && await running(next);
   if (!current(previous)) return CfApplyResult.stale;
+  var restorePreviousAuto = false;
+  if (!alreadyApplied && checkCandidate != null) {
+    final check = await checkCandidate();
+    if (!current(previous)) return CfApplyResult.stale;
+    if (!check.accepted) return CfApplyResult.rejected;
+    if (check.previousHealthy &&
+        previous != null &&
+        previous.mode == CfMode.auto) {
+      restorePreviousAuto = await running(previous);
+      if (!current(previous)) return CfApplyResult.stale;
+    }
+  }
   if (previous != next) save(next);
   if (alreadyApplied) return CfApplyResult.unchanged;
   final applied = await apply(next);
@@ -292,8 +306,8 @@ Future<CfApplyResult> commitCfChoice({
     if (connected == null) return CfApplyResult.applied;
     if (connected) return CfApplyResult.verified;
   }
-  // A previously healthy automatic candidate would have been retained.
-  final fallback = previous != null && previous.mode != CfMode.auto
+  final fallback =
+      previous != null && (previous.mode != CfMode.auto || restorePreviousAuto)
       ? previous
       : (
           profileId: next.profileId,

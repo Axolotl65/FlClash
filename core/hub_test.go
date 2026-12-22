@@ -85,6 +85,33 @@ func groupNow(t *testing.T, proxy constant.Proxy) string {
 	return group.Now()
 }
 
+func TestRefreshGroupUsesCurrentDefaultUnlessExplicitlySelected(t *testing.T) {
+	t.Cleanup(func() { tunnel.UpdateProxies(nil, nil) })
+	for _, tc := range []struct {
+		name  string
+		picks map[string]string
+		want  string
+	}{
+		{"follow default", nil, "alternate"},
+		{"explicit direct", map[string]string{"test": "direct"}, "direct"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i, members := range [][]string{{"direct", "alternate"}, {"alternate", "direct"}} {
+				group := selectorGroup(t, "test", members...)
+				tunnel.UpdateProxies(map[string]constant.Proxy{"test": group}, nil)
+				patchSelectGroup(tc.picks)
+				want := "direct"
+				if i == 1 {
+					want = tc.want
+				}
+				if got := groupNow(t, group); got != want {
+					t.Fatalf("revision %d selected %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
+}
+
 // patchSelectGroup restores selections before the providers behind the groups
 // have loaded - executor.loadProvider never waits for them - so it has to write
 // names through unvalidated and let Selector resolve them at dial time. A name

@@ -7,6 +7,8 @@ import 'package:flutter/widgets.dart';
 
 import 'api.dart';
 import 'models.dart';
+import 'outbound_transport.dart';
+import 'outbound_transport_section.dart';
 import 'routing_strings.dart';
 import 'routing_tree_models.dart';
 
@@ -18,9 +20,12 @@ List<MyPlanNodeSummary> resolveEffectiveMyPlanNodes(
     for (final opt in tree.nodeOptions)
       if (opt.nodeId.isNotEmpty) opt.nodeId: opt,
   };
+  final hasPlanCatalog = tree.nodeOptions.any((opt) => opt.entryPlans != null);
   final seenIds = <String>{};
   final result = <MyPlanNodeSummary>[
-    for (final node in nodes)
+    for (final node in nodes.where(
+      (node) => !hasPlanCatalog || optionById.containsKey(node.nodeId),
+    ))
       () {
         seenIds.add(node.nodeId);
         final opt = optionById[node.nodeId];
@@ -28,6 +33,8 @@ List<MyPlanNodeSummary> resolveEffectiveMyPlanNodes(
           return node;
         }
         return node.copyWith(
+          canActAsEntry: opt.canActAsEntry,
+          canActAsEgress: opt.canActAsEgress,
           supportsWarp: opt.supportsWarp || node.supportsWarp,
         );
       }(),
@@ -43,6 +50,7 @@ List<MyPlanNodeSummary> resolveEffectiveMyPlanNodes(
         name: opt.name,
         role: opt.role,
         healthSummary: '',
+        canActAsEntry: opt.canActAsEntry,
         canActAsEgress: opt.canActAsEgress,
         hasSocks5Egress: opt.hasSocks5Egress,
         supportsWarp: opt.supportsWarp,
@@ -86,19 +94,6 @@ String describeMyPlanOutboundChainSummary(
     return managed?.name ?? profile.entryId;
   }();
 
-  final protocolTag = () {
-    if (!profile.isManagedEntry || profile.protocol.isEmpty) {
-      return '';
-    }
-    final base = formatMyPlanProtocolLabel(profile.protocol);
-    if (isMyPlanXhttpProtocol(profile.protocol) &&
-        profile.xhttpMode.isNotEmpty &&
-        profile.xhttpMode != 'default') {
-      return '$base (${formatMyPlanXhttpModeLabel(profile.xhttpMode, isZh: strings.isZh)})';
-    }
-    return base;
-  }();
-
   final exitLabel = () {
     if (profile.isManagedEntry && profile.exitMode == 'warp') {
       return 'WARP';
@@ -117,7 +112,6 @@ String describeMyPlanOutboundChainSummary(
         return strings.formatExitNodeLabel(
           managed.name,
           isEdgeAsEgress: managed.isEdgeActingAsEgress,
-          hasSocks5Egress: managed.hasSocks5Egress,
         );
       }
       return profile.exitId;
@@ -132,9 +126,6 @@ String describeMyPlanOutboundChainSummary(
             : ' / 自动故障转移')
       : '';
 
-  if (protocolTag.isNotEmpty) {
-    return '$entryName / $protocolTag -> $exitLabel$fallbackSuffix';
-  }
   return '$entryName -> $exitLabel$fallbackSuffix';
 }
 
@@ -155,6 +146,7 @@ class MyPlanOutboundProfileSheet extends StatefulWidget {
   final List<MyPlanNodeSummary> nodes;
   final List<MyPlanExternalNode> externalNodes;
   final MyPlanOutboundProfile? initialProfile;
+  final bool advanced;
   final Future<List<MyPlanExternalNode>?> Function()? onManageExternalNodes;
 
   const MyPlanOutboundProfileSheet({
@@ -163,6 +155,7 @@ class MyPlanOutboundProfileSheet extends StatefulWidget {
     required this.nodes,
     this.externalNodes = const [],
     this.initialProfile,
+    this.advanced = false,
     this.onManageExternalNodes,
   });
 
@@ -177,8 +170,6 @@ class _MyPlanOutboundProfileSheetState
   late List<MyPlanExternalNode> _externalNodes;
   late String _entryKind;
   late String _entryId;
-  late String _protocol;
-  late String _xhttpMode;
   late String _exitMode;
   late String _exitKind;
   late String _exitId;
@@ -188,12 +179,21 @@ class _MyPlanOutboundProfileSheetState
   String? _error;
 
   bool get _isEditing => widget.initialProfile != null;
+  final _transports = <String, MyPlanOutboundTransport>{};
+
+  MyPlanRoutingTreeNodeOption? get _entryOption => _entryKind == 'managed'
+      ? widget.tree.nodeOptions.where((n) => n.nodeId == _entryId).firstOrNull
+      : null;
+
+  MyPlanOutboundTransport get _transport => _entryKind == 'managed'
+      ? _transports[_entryId] ?? followEntryPlan
+      : followEntryPlan;
 
   List<MyPlanNodeSummary> get _effectiveNodes =>
       resolveEffectiveMyPlanNodes(widget.nodes, widget.tree);
 
   List<MyPlanNodeSummary> get _managedEntryNodes => _effectiveNodes
-      .where((node) => node.role.trim().toLowerCase() != 'egress')
+      .where((node) => node.canActAsEntry && node.role.trim().toLowerCase() != 'egress')
       .toList();
 
   MyPlanNodeSummary? get _selectedManagedEntry => _entryKind == 'managed'
@@ -212,25 +212,14 @@ class _MyPlanOutboundProfileSheetState
         widget.tree.nodeSupportsWarp(_entryId);
   }
 
-  bool get _isEdgeAsEgressEntry =>
-      _entryKind == 'managed' &&
-      (_selectedManagedEntry?.canActAsEgress ?? false);
-
   bool get _isExternalHttpEntry =>
       _entryKind == 'external' &&
       (_selectedExternalEntry?.protocol.trim().toLowerCase() == 'http');
 
-  bool get _canUseEgressExit {
-    if (_entryKind == 'managed' && _isEdgeAsEgressEntry) {
-      return false;
-    }
-    return _managedExitCandidates.isNotEmpty || _externalExitCandidates.isNotEmpty;
-  }
+  bool get _canUseEgressExit =>
+      _managedExitCandidates.isNotEmpty || _externalExitCandidates.isNotEmpty;
 
   List<MyPlanNodeSummary> get _managedExitCandidates {
-    if (_entryKind == 'managed' && _isEdgeAsEgressEntry) {
-      return const [];
-    }
     if (_isExternalHttpEntry) {
       return const [];
     }
@@ -243,9 +232,6 @@ class _MyPlanOutboundProfileSheetState
   }
 
   List<MyPlanExternalNode> get _externalExitCandidates {
-    if (_entryKind == 'managed' && _isEdgeAsEgressEntry) {
-      return const [];
-    }
     final entryExternalProto = _selectedExternalEntry?.protocol ?? '';
     return [
       for (final node in _externalNodes)
@@ -261,13 +247,6 @@ class _MyPlanOutboundProfileSheetState
     ];
   }
 
-  List<String> get _availableProtocols => myPlanOutboundSelectableProtocols;
-
-  bool get _isXhttpProtocol => isMyPlanXhttpProtocol(_protocol);
-
-  String get _normalizedXhttpModeOption =>
-      _xhttpMode == 'default' ? '' : _xhttpMode;
-
   bool _isValidExitTarget(String kind, String id) {
     if (id.trim().isEmpty) {
       return false;
@@ -281,11 +260,8 @@ class _MyPlanOutboundProfileSheetState
   void _ensureValidSelectionState() {
     if (_entryKind == 'managed') {
       final managedEntries = _managedEntryNodes;
-      if (!managedEntries.any((n) => n.nodeId == _entryId)) {
+      if (_entryId.isEmpty) {
         _entryId = managedEntries.isNotEmpty ? managedEntries.first.nodeId : '';
-      }
-      if (!_availableProtocols.contains(_protocol)) {
-        _protocol = 'auto';
       }
     } else {
       if (!_externalNodes.any((n) => n.id == _entryId)) {
@@ -297,26 +273,16 @@ class _MyPlanOutboundProfileSheetState
       _exitMode = 'direct';
     }
 
-    if (!_canUseEgressExit && _exitMode == 'egress') {
-      _exitMode = 'direct';
-      _exitKind = '';
-      _exitId = '';
-      _egressFallbackEnabled = false;
-      _fallbackExits = const [];
-    }
-
     if (_exitMode == 'egress') {
-      if (!_isValidExitTarget(_exitKind, _exitId)) {
+      // A stale exit requires an explicit replacement, even when only one
+      // eligible destination remains. Only preselect on a new egress choice.
+      if (_exitId.isEmpty) {
         if (_managedExitCandidates.isNotEmpty) {
           _exitKind = 'managed';
           _exitId = _managedExitCandidates.first.nodeId;
         } else if (_externalExitCandidates.isNotEmpty) {
           _exitKind = 'external';
           _exitId = _externalExitCandidates.first.id;
-        } else {
-          _exitMode = 'direct';
-          _exitKind = '';
-          _exitId = '';
         }
       }
       _fallbackExits = [
@@ -342,17 +308,7 @@ class _MyPlanOutboundProfileSheetState
     if (initial != null) {
       _entryKind = initial.entryKind;
       _entryId = initial.entryId;
-      if (initial.isManagedEntry) {
-        final normalized = normalizeMyPlanOutboundDraftTransport(
-          protocol: initial.protocol,
-          xhttpMode: initial.xhttpMode,
-        );
-        _protocol = normalized.protocol;
-        _xhttpMode = normalized.xhttpMode;
-      } else {
-        _protocol = 'auto';
-        _xhttpMode = '';
-      }
+      if (initial.isManagedEntry) _transports[_entryId] = initial.transport;
       _exitMode = initial.exitMode;
       _exitKind = initial.exitKind;
       _exitId = initial.exitId;
@@ -365,8 +321,6 @@ class _MyPlanOutboundProfileSheetState
       _entryId = managedEntries.isNotEmpty
           ? managedEntries.first.nodeId
           : (_externalNodes.isNotEmpty ? _externalNodes.first.id : '');
-      _protocol = 'auto';
-      _xhttpMode = '';
       _exitMode = 'direct';
       _exitKind = '';
       _exitId = '';
@@ -451,17 +405,18 @@ class _MyPlanOutboundProfileSheetState
 
   void _handleSave() {
     final strings = myPlanRoutingStrings(context);
+    if (_entryKind == 'managed' && _entryId.isNotEmpty &&
+        !_managedEntryNodes.any((node) => node.nodeId == _entryId)) {
+      setState(() => _error = strings.isZh
+          ? '原入口已不可用，请重新选择入口'
+          : 'The previous entry is unavailable. Choose another entry.');
+      return;
+    }
     if (_entryId.trim().isEmpty) {
       setState(() {
         _error = _entryKind == 'external'
             ? strings.noExternalNodesHint
             : strings.noNodesHint;
-      });
-      return;
-    }
-    if (_entryKind == 'managed' && _isEdgeAsEgressEntry && _exitMode == 'egress') {
-      setState(() {
-        _error = strings.edgeAsEgressCannotChainHint;
       });
       return;
     }
@@ -475,11 +430,27 @@ class _MyPlanOutboundProfileSheetState
     }
     if (_exitMode == 'egress' && !_isValidExitTarget(_exitKind, _exitId)) {
       setState(() {
-        _error = _isExternalHttpEntry
-            ? strings.externalHttpExitBlockedHint
-            : strings.noEgressNodesHint;
+        _error = strings.unavailableExitHint;
       });
       return;
+    }
+
+    final option = _entryOption;
+    if (option != null && option.entryPlans != null) {
+      final plans = option.entryPlans!;
+      final unavailable = plans.isEmpty ||
+          (option.fixedPlanId.isNotEmpty && !plans.any((plan) => plan.id == option.fixedPlanId));
+      if (unavailable) {
+        setState(() => _error = strings.isZh ? '暂无可用方案' : 'No available plans');
+        return;
+      }
+      if (option.fixedPlanId.isEmpty) {
+        final problem = plans.validateTransport(_transport, zh: strings.isZh);
+        if (problem != null) {
+          setState(() => _error = problem);
+          return;
+        }
+      }
     }
 
     var name = _nameController.text.trim();
@@ -497,13 +468,21 @@ class _MyPlanOutboundProfileSheetState
         widget.initialProfile?.id ??
         generateMyPlanOutboundProfileId(widget.tree.outboundProfiles);
 
+    final original = widget.initialProfile;
+    final transport = normalizeMyPlanOutboundDraftTransport(
+      protocol: original?.entryId == _entryId && _transport == followEntryPlan
+          ? original?.protocol
+          : 'auto',
+      xhttpMode: original?.xhttpMode,
+    );
     final profile = MyPlanOutboundProfile(
       id: id,
       name: name,
       entryKind: _entryKind,
       entryId: _entryId,
-      protocol: _entryKind == 'managed' ? _protocol : '',
-      xhttpMode: _entryKind == 'managed' && _isXhttpProtocol ? _xhttpMode : '',
+      transport: _transport,
+      protocol: _entryKind == 'managed' ? transport.protocol : '',
+      xhttpMode: _entryKind == 'managed' ? transport.xhttpMode : '',
       exitMode: _exitMode,
       exitKind: _exitMode == 'egress' ? _exitKind : '',
       exitId: _exitMode == 'egress' ? _exitId : '',
@@ -555,7 +534,6 @@ class _MyPlanOutboundProfileSheetState
     return strings.formatExitNodeLabel(
       node.name,
       isEdgeAsEgress: node.isEdgeActingAsEgress,
-      hasSocks5Egress: node.hasSocks5Egress,
     );
   }
 
@@ -578,6 +556,7 @@ class _MyPlanOutboundProfileSheetState
   Widget build(BuildContext context) {
     final strings = myPlanRoutingStrings(context);
     final colorScheme = context.colorScheme;
+    final option = _entryOption;
     final managedEntries = _managedEntryNodes;
     final managedExits = _managedExitCandidates;
     final externalExits = _externalExitCandidates;
@@ -586,7 +565,7 @@ class _MyPlanOutboundProfileSheetState
     final availableExitModes = [
       'direct',
       if (_selectedManagedNodeSupportsWarp) 'warp',
-      if (_canUseEgressExit) 'egress',
+      if (_canUseEgressExit || _exitMode == 'egress') 'egress',
     ];
 
     return FormPage(
@@ -634,9 +613,6 @@ class _MyPlanOutboundProfileSheetState
         if (_entryKind == 'managed')
           generateSection(
             title: strings.entryNodeSectionTitle,
-            footer: _isEdgeAsEgressEntry
-                ? strings.edgeAsEgressCannotChainHint
-                : null,
             items: [
               if (managedEntries.isEmpty)
                 DecorationListItem(
@@ -716,6 +692,21 @@ class _MyPlanOutboundProfileSheetState
                   ),
             ],
           ),
+        if (option != null && option.entryPlans != null) ...[
+          const SizedBox(height: 16),
+          OutboundTransportSection(
+            key: ValueKey(_entryId),
+            plans: option.entryPlans!,
+            defaultId: option.defaultPlanId,
+            fixedId: option.fixedPlanId,
+            advanced: widget.advanced,
+            value: _transport,
+            onChanged: (value) => setState(() {
+              _transports[_entryId] = value;
+              _error = null;
+            }),
+          ),
+        ],
         if (_entryKind == 'external' && widget.onManageExternalNodes != null) ...[
           const SizedBox(height: 12),
           Align(
@@ -731,30 +722,6 @@ class _MyPlanOutboundProfileSheetState
         const SizedBox(height: 16),
         generateSection(
           items: [
-            if (_entryKind == 'managed')
-              ListItem<String>.options(
-                key: const Key('outbound_sheet_protocol'),
-                title: Text(strings.protocolSectionTitle),
-                value: _protocol,
-                options: _availableProtocols,
-                textBuilder: formatMyPlanProtocolLabel,
-                onChanged: (val) => setState(() {
-                  _protocol = val;
-                  if (!isMyPlanXhttpProtocol(val)) {
-                    _xhttpMode = '';
-                  }
-                }),
-              ),
-            if (_entryKind == 'managed' && _isXhttpProtocol)
-              ListItem<String>.options(
-                key: const Key('outbound_sheet_xhttp_mode'),
-                title: Text(strings.xhttpModeSectionTitle),
-                value: _normalizedXhttpModeOption,
-                options: myPlanOutboundXhttpModeOptions,
-                textBuilder: (val) =>
-                    formatMyPlanXhttpModeLabel(val, isZh: strings.isZh),
-                onChanged: (val) => setState(() => _xhttpMode = val),
-              ),
             ListItem<String>.options(
               key: const Key('outbound_sheet_exit_mode'),
               title: Text(strings.exitModeSectionTitle),
@@ -782,6 +749,10 @@ class _MyPlanOutboundProfileSheetState
                       : strings.noEgressNodesHint)
                 : null,
             items: [
+              if (!_isValidExitTarget(_exitKind, _exitId))
+                DecorationListItem(
+                  title: Text(strings.unavailableExitHint),
+                ),
               for (final node in managedExits)
                 ListItem(
                   key: Key('outbound_sheet_exit_managed_${node.nodeId}'),
@@ -789,7 +760,6 @@ class _MyPlanOutboundProfileSheetState
                     strings.formatExitNodeLabel(
                       node.name,
                       isEdgeAsEgress: node.isEdgeActingAsEgress,
-                      hasSocks5Egress: node.hasSocks5Egress,
                     ),
                   ),
                   subtitle: node.hasTelemetry

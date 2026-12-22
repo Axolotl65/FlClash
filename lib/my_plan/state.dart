@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api.dart';
 import 'cf_optimizer.dart';
+import 'device_trust.dart';
 import 'models.dart';
 import 'privacy_probe.dart';
 import 'profile_api.dart';
@@ -31,16 +32,44 @@ class MyPlanSessionNotifier extends Notifier<MyPlanSession?> {
   @override
   MyPlanSession? build() => null;
 
+  MyPlanSession? _restored;
+  MyPlanSession? get restoredSession => _restored;
+  bool _canRestore = true;
+  Future<MyPlanDeviceTrustState>? _startupTrust;
+
+  Future<MyPlanDeviceTrustState> loadTrust() {
+    if (!_canRestore) return MyPlanDeviceTrustStore.instance.load();
+    return _startupTrust ??= MyPlanDeviceTrustStore.instance.load();
+  }
+
+  void cancelRestore() {
+    _restored = null;
+    _canRestore = false;
+    _startupTrust = null;
+  }
+
+  MyPlanSession? trustedSession(MyPlanDeviceTrustState trust) =>
+      _canRestore && trust.trustedDevice ? trust.savedSession : null;
+
+  void restoreTrustedSession(MyPlanDeviceTrustState trust) {
+    final saved = trustedSession(trust);
+    if (saved == null) return;
+    cancelRestore();
+    _restored = saved;
+    state = saved;
+  }
+
   void signIn(MyPlanSession session) {
+    cancelRestore();
     state = session;
   }
 
   void signOut([MyPlanSession? expectedSession]) {
     final session = state;
-    if (session == null ||
-        (expectedSession != null && session != expectedSession)) {
+    if (expectedSession != null && session != expectedSession) {
       return;
     }
+    cancelRestore();
     state = null;
   }
 }

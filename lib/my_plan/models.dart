@@ -195,6 +195,7 @@ class MyPlanNodeSummary {
   final String countryEmoji;
   final String healthSummary;
   final String statusText;
+  final bool canActAsEntry;
   final bool canActAsEgress;
   final bool hasSocks5Egress;
   final bool supportsWarp;
@@ -212,6 +213,7 @@ class MyPlanNodeSummary {
     this.countryEmoji = '',
     required this.healthSummary,
     this.statusText = '',
+    this.canActAsEntry = true,
     this.canActAsEgress = false,
     this.hasSocks5Egress = false,
     this.supportsWarp = false,
@@ -230,6 +232,7 @@ class MyPlanNodeSummary {
     String? countryEmoji,
     String? healthSummary,
     String? statusText,
+    bool? canActAsEntry,
     bool? canActAsEgress,
     bool? hasSocks5Egress,
     bool? supportsWarp,
@@ -247,6 +250,7 @@ class MyPlanNodeSummary {
       countryEmoji: countryEmoji ?? this.countryEmoji,
       healthSummary: healthSummary ?? this.healthSummary,
       statusText: statusText ?? this.statusText,
+      canActAsEntry: canActAsEntry ?? this.canActAsEntry,
       canActAsEgress: canActAsEgress ?? this.canActAsEgress,
       hasSocks5Egress: hasSocks5Egress ?? this.hasSocks5Egress,
       supportsWarp: supportsWarp ?? this.supportsWarp,
@@ -651,12 +655,14 @@ class MyPlanClientChain {
 class MyPlanNodePlanOption {
   final String id;
   final String label;
+  final String? userProtocol;
   final bool enabledForUsers;
   final bool selected;
 
   const MyPlanNodePlanOption({
     required this.id,
     required this.label,
+    this.userProtocol,
     required this.enabledForUsers,
     required this.selected,
   });
@@ -666,16 +672,36 @@ class MyPlanNodePlans {
   final String nodeId;
   final String nodeName;
   final String role;
+  final bool canActAsEntry;
   final bool canActAsEgress;
   final bool hasSocks5Egress;
+  final String? fixedPlanId;
+  final String? defaultPlanId;
+  final bool followsDefault;
+  final bool hasMissingPlans;
   final List<MyPlanNodePlanOption> plans;
+
+  final List<MyPlanNodePlanOption> exitPlanOptions;
+
+  List<MyPlanNodePlanOption> get availablePlans => [
+    for (final plan in plans)
+      if (plan.enabledForUsers &&
+          (fixedPlanId == null || fixedPlanId == plan.id))
+        plan,
+  ];
 
   const MyPlanNodePlans({
     required this.nodeId,
     required this.nodeName,
     this.role = '',
+    this.canActAsEntry = true,
     this.canActAsEgress = false,
     this.hasSocks5Egress = false,
+    this.fixedPlanId,
+    this.defaultPlanId,
+    this.followsDefault = true,
+    this.hasMissingPlans = false,
+    this.exitPlanOptions = const [],
     required this.plans,
   });
 }

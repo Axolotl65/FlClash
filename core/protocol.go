@@ -35,6 +35,9 @@ const (
 
 	proxyListMethod       CoreMethod = "proxy.list"
 	proxySelectMethod     CoreMethod = "proxy.select"
+	cfProbeMethod         CoreMethod = "probe.cfPhysical"
+	cfQualityMethod       CoreMethod = "cf.quality"
+	cfCandidateMethod     CoreMethod = "probe.cfCandidate"
 	proxyDefinitionMethod CoreMethod = "proxy.definition"
 	proxyTestDelayMethod  CoreMethod = "proxy.testDelay"
 	proxyValidateMethod   CoreMethod = "proxy.validate"
@@ -272,9 +275,10 @@ type RouteState struct {
 }
 
 type TestDelayParams struct {
-	ProxyName string `json:"proxy-name"`
-	TestUrl   string `json:"test-url"`
-	Timeout   int64  `json:"timeout"`
+	VerifyHTTPS bool   `json:"verify-https,omitempty"`
+	ProxyName   string `json:"proxy-name"`
+	TestUrl     string `json:"test-url"`
+	Timeout     int64  `json:"timeout"`
 }
 
 type Delay struct {

@@ -560,14 +560,13 @@ class MyPlanRoutingStrings {
 
   String get entryNodeSectionTitle => isZh ? '入口节点' : 'Entry Node';
 
-  String get protocolSectionTitle => isZh ? '传输协议' : 'Transport Protocol';
-
-  String get xhttpModeSectionTitle =>
-      isZh ? 'XHTTP 传输来源' : 'XHTTP Uplink Mode';
-
   String get exitModeSectionTitle => isZh ? '出口方式' : 'Exit Mode';
 
   String get primaryExitNodeTitle => isZh ? '落地节点' : 'Exit Node';
+
+  String get unavailableExitHint => isZh
+      ? '原落地已不可用，请重新选择出口'
+      : 'The previous exit is unavailable. Choose another exit.';
 
   String get noEgressNodesHint =>
       isZh ? '暂无可用落地机' : 'No egress-capable nodes available';
@@ -603,13 +602,9 @@ class MyPlanRoutingStrings {
   String formatExitNodeLabel(
     String name, {
     required bool isEdgeAsEgress,
-    bool hasSocks5Egress = false,
   }) {
     if (!isEdgeAsEgress) {
       return name;
-    }
-    if (hasSocks5Egress) {
-      return isZh ? '$name (Edge 兼任 / SOCKS5)' : '$name (Edge Egress / SOCKS5)';
     }
     return isZh ? '$name (Edge 兼任)' : '$name (Edge Egress)';
   }
@@ -717,10 +712,6 @@ class MyPlanRoutingStrings {
   String get nodeDoesNotSupportWarpHint => isZh
       ? '当前所选节点不支持 WARP 出口'
       : 'Selected node does not support WARP exit';
-
-  String get edgeAsEgressCannotChainHint => isZh
-      ? '该托管节点已兼任落地机，不能再串联其他落地节点'
-      : 'Edge nodes acting as egress cannot chain into another egress';
 
   String get externalHttpExitBlockedHint => isZh
       ? 'HTTP 外部入口无法承载 UDP/QUIC 协议，不可选择 Hysteria2 / TUIC / WireGuard / SS / SOCKS5 或托管落地中继'

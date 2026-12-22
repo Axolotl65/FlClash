@@ -1052,7 +1052,7 @@ List<MyPlanNodeSummary> resolveMyPlanEntryNodes(
   List<MyPlanNodeSummary> nodes,
 ) {
   final edges = nodes
-      .where((node) => node.role.trim().toLowerCase() != 'egress')
+      .where((node) => node.canActAsEntry && node.role.trim().toLowerCase() != 'egress')
       .toList();
   return edges.isNotEmpty ? edges : nodes;
 }
