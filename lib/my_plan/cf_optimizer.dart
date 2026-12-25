@@ -17,18 +17,48 @@ const defaultCloudflareDownloadHost = 'speed.cloudflare.com';
 const defaultCloudflareDownloadPath = '/__down?bytes=1048576';
 
 const int defaultCloudflareSampleCount = 48;
-const List<int> cloudflareSampleCountOptions = <int>[24, 48, 96];
+const List<int> cloudflareSampleCountOptions = <int>[24, 48, 96, 128, 256];
 const int defaultCloudflareConcurrency = 8;
 const int defaultCloudflareProbesPerIp = 2;
 const int cloudflareBandwidthCapBytes = 1048576; // 1 MiB strict cap per IP
+const int cloudflareAutoBandwidthCapBytes = 524288; // 512 KiB lightweight background cap
 const Duration defaultCloudflareDownloadTimeout = Duration(seconds: 4);
 const int defaultCloudflareDownloadTopCount = 3;
+
+const _cfHkColos = <String>{'HKG'};
+const _cfJpColos = <String>{'NRT', 'KIX', 'FUK', 'OKA'};
+const _cfSgColos = <String>{'SIN'};
+const _cfUsColos = <String>{
+  'LAX', 'SJC', 'SEA', 'SFO', 'PDX', 'ORD', 'DFW', 'IAD', 'EWR', 'MIA',
+  'ATL', 'DEN', 'PHX', 'LAS', 'BOS', 'IAH', 'MSP', 'DTW', 'SLC', 'SAN',
+  'SMF', 'AUS', 'RDU', 'CLT', 'MCI', 'TPA', 'MCO', 'BNA', 'STL', 'PIT',
+  'CMH', 'IND', 'CLE', 'BUF', 'HNL',
+};
+
+String? parseCfRayColoFromHeaders(String rawHeaders) {
+  final match = RegExp(
+    r'^cf-ray:\s*[^\r\n-]+-([A-Za-z]{3,5})\s*$',
+    caseSensitive: false,
+    multiLine: true,
+  ).firstMatch(rawHeaders);
+  return match?.group(1)?.toUpperCase();
+}
+
+String? cfRegionForColo(String? colo) {
+  if (colo == null || colo.trim().isEmpty) return null;
+  final code = colo.trim().toUpperCase();
+  if (_cfHkColos.contains(code)) return 'HK';
+  if (_cfJpColos.contains(code)) return 'JP';
+  if (_cfSgColos.contains(code)) return 'SG';
+  if (_cfUsColos.contains(code)) return 'US';
+  return 'OTHER';
+}
 
 const officialCloudflareIpv4Cidrs = <String>[
   '104.16.0.0/13',
   '104.24.0.0/14',
   '172.64.0.0/13',
-  '162.159.0.0/16',
+  '162.158.0.0/15',
   '188.114.96.0/20',
   '198.41.128.0/17',
   '141.101.64.0/18',
@@ -67,9 +97,9 @@ const curatedCloudflareProbeCandidates = <CloudflareProbeCandidate>[
   (ip: '172.66.40.172', cidr: '172.64.0.0/13'),
   (ip: '172.67.74.226', cidr: '172.64.0.0/13'),
   (ip: '172.67.182.34', cidr: '172.64.0.0/13'),
-  (ip: '162.159.135.42', cidr: '162.159.0.0/16'),
-  (ip: '162.159.136.42', cidr: '162.159.0.0/16'),
-  (ip: '162.159.192.1', cidr: '162.159.0.0/16'),
+  (ip: '162.159.135.42', cidr: '162.158.0.0/15'),
+  (ip: '162.159.136.42', cidr: '162.158.0.0/15'),
+  (ip: '162.159.192.1', cidr: '162.158.0.0/15'),
   (ip: '188.114.96.3', cidr: '188.114.96.0/20'),
   (ip: '188.114.97.3', cidr: '188.114.96.0/20'),
   (ip: '198.41.192.47', cidr: '198.41.128.0/17'),
@@ -170,6 +200,7 @@ bool _isPrivateOrReservedIpv4Int(int ipInt) {
     '169.254.0.0/16',
     '172.16.0.0/12',
     '192.168.0.0/16',
+    '198.18.0.0/15',
     '224.0.0.0/4',
     '240.0.0.0/4',
   ];
@@ -472,67 +503,103 @@ enum MyPlanCfProbeStage { latency, bandwidth }
 class MyPlanCfProbeResult {
   final String ip;
   final String cidr;
+  final String? colo;
   final int? tcpRttMs;
+  final int? tlsRttMs;
   final int? httpsRttMs;
+  final int? ttfbMs;
+  final int? ttfbP95Ms;
+  final int? jitterMs;
   final int? avgRttMs;
   final double lossRate;
   final int probeCount;
   final int successCount;
   final bool reachable;
   final String? error;
+  final bool? h3Ok;
+  final int? h3Ms;
   final double? downloadMbps;
   final int? downloadBytes;
+  final String? downloadStatus;
   final String? downloadError;
 
   const MyPlanCfProbeResult({
     required this.ip,
     required this.cidr,
+    this.colo,
     this.tcpRttMs,
+    this.tlsRttMs,
     this.httpsRttMs,
+    this.ttfbMs,
+    this.ttfbP95Ms,
+    this.jitterMs,
     int? avgRttMs,
     double? lossRate,
     this.probeCount = 1,
     int? successCount,
     required this.reachable,
     this.error,
+    this.h3Ok,
+    this.h3Ms,
     this.downloadMbps,
     this.downloadBytes,
+    this.downloadStatus,
     this.downloadError,
-  }) : avgRttMs = avgRttMs ?? httpsRttMs ?? tcpRttMs,
+  }) : avgRttMs = avgRttMs ?? ttfbMs ?? httpsRttMs ?? tcpRttMs,
        lossRate = lossRate ?? (reachable ? 0.0 : 1.0),
        successCount = successCount ?? (reachable ? probeCount : 0);
 
-  int get effectiveRttMs => avgRttMs ?? httpsRttMs ?? tcpRttMs ?? 999999;
+  String? get region => cfRegionForColo(colo);
+
+  bool get stable => reachable && probeCount >= 2 && successCount == probeCount;
+
+  int get effectiveRttMs => ttfbMs ?? avgRttMs ?? httpsRttMs ?? tcpRttMs ?? 999999;
 
   double? get downloadMBps =>
       downloadMbps == null ? null : downloadMbps! / 8.0;
 
   MyPlanCfProbeResult copyWith({
+    String? colo,
     int? tcpRttMs,
+    int? tlsRttMs,
     int? httpsRttMs,
+    int? ttfbMs,
+    int? ttfbP95Ms,
+    int? jitterMs,
     int? avgRttMs,
     double? lossRate,
     int? probeCount,
     int? successCount,
     bool? reachable,
     String? error,
+    bool? h3Ok,
+    int? h3Ms,
     double? downloadMbps,
     int? downloadBytes,
+    String? downloadStatus,
     String? downloadError,
   }) {
     return MyPlanCfProbeResult(
       ip: ip,
       cidr: cidr,
+      colo: colo ?? this.colo,
       tcpRttMs: tcpRttMs ?? this.tcpRttMs,
+      tlsRttMs: tlsRttMs ?? this.tlsRttMs,
       httpsRttMs: httpsRttMs ?? this.httpsRttMs,
+      ttfbMs: ttfbMs ?? this.ttfbMs,
+      ttfbP95Ms: ttfbP95Ms ?? this.ttfbP95Ms,
+      jitterMs: jitterMs ?? this.jitterMs,
       avgRttMs: avgRttMs ?? this.avgRttMs,
       lossRate: lossRate ?? this.lossRate,
       probeCount: probeCount ?? this.probeCount,
       successCount: successCount ?? this.successCount,
       reachable: reachable ?? this.reachable,
       error: error ?? this.error,
+      h3Ok: h3Ok ?? this.h3Ok,
+      h3Ms: h3Ms ?? this.h3Ms,
       downloadMbps: downloadMbps ?? this.downloadMbps,
       downloadBytes: downloadBytes ?? this.downloadBytes,
+      downloadStatus: downloadStatus ?? this.downloadStatus,
       downloadError: downloadError ?? this.downloadError,
     );
   }
@@ -594,9 +661,11 @@ Future<MyPlanCfProbeResult> defaultCloudflareHttpsProbe(
         timeout: timeout,
       );
       final rtt = metrics['https'] as int;
+      final colo = (metrics['colo'] as String?)?.trim().toUpperCase();
       return MyPlanCfProbeResult(
         ip: ip,
         cidr: cidr,
+        colo: colo == null || colo.isEmpty ? null : colo,
         tcpRttMs: metrics['tcp'] as int,
         httpsRttMs: rtt,
         avgRttMs: rtt,
@@ -638,9 +707,11 @@ Future<MyPlanCfProbeResult> defaultCloudflareHttpsProbe(
         error: status == null ? 'invalid_http_response' : 'http_$status',
       );
     }
+    final colo = parseCfRayColoFromHeaders(headLine);
     return MyPlanCfProbeResult(
       ip: ip,
       cidr: cidr,
+      colo: colo,
       tcpRttMs: tcpMs,
       httpsRttMs: httpsMs,
       avgRttMs: httpsMs,
@@ -820,12 +891,17 @@ Future<MyPlanCfBandwidthProbeResult> defaultCloudflareBandwidthProbe(
   String ip,
   String downloadHost,
   Duration timeout,
-  int maxBytes,
-) async {
+  int maxBytes, {
+  String downloadPath = '',
+}) async {
   final effectiveCap = maxBytes.clamp(1, cloudflareBandwidthCapBytes);
   final effectiveHost = downloadHost.trim().isEmpty
       ? defaultCloudflareDownloadHost
       : downloadHost.trim();
+  final rawPath = downloadPath.trim();
+  final effectivePath = rawPath.isEmpty
+      ? '/__down?bytes=$effectiveCap'
+      : (rawPath.startsWith('/') ? rawPath : '/$rawPath');
   Socket? rawSocket;
   SecureSocket? tlsSocket;
   final totalSw = Stopwatch()..start();
@@ -839,6 +915,7 @@ Future<MyPlanCfBandwidthProbeResult> defaultCloudflareBandwidthProbe(
         port: 443,
         timeout: timeout,
         bytes: effectiveCap,
+        path: effectivePath,
       );
       final bytes = metrics['bytes'] as int;
       final ms = metrics['transfer'] as int;
@@ -856,7 +933,7 @@ Future<MyPlanCfBandwidthProbeResult> defaultCloudflareBandwidthProbe(
     ).timeout(timeout);
     rawSocket = null;
     tlsSocket.write(
-      'GET /__down?bytes=$effectiveCap HTTP/1.1\r\n'
+      'GET $effectivePath HTTP/1.1\r\n'
       'Host: $effectiveHost\r\n'
       'Range: bytes=0-${effectiveCap - 1}\r\n'
       'User-Agent: FlClash-CF-Probe\r\n'
@@ -954,9 +1031,16 @@ MyPlanCfProbeResult _aggregateCandidateProbes(
       ? null
       : (httpsSamples.reduce((a, b) => a + b) / httpsSamples.length).round();
 
+  final colo = successes
+      .map((item) => item.colo)
+      .whereType<String>()
+      .where((c) => c.isNotEmpty)
+      .firstOrNull;
+
   return MyPlanCfProbeResult(
     ip: candidate.ip,
     cidr: candidate.cidr,
+    colo: colo,
     tcpRttMs: avgTcp,
     httpsRttMs: avgHttps,
     avgRttMs: avgRtt,
@@ -967,17 +1051,37 @@ MyPlanCfProbeResult _aggregateCandidateProbes(
   );
 }
 
-String? selectAutomaticCfIp(List<MyPlanCfProbeResult> results, {String? current}) {
+String? selectAutomaticCfIp(
+  List<MyPlanCfProbeResult> results, {
+  String? current,
+  List<String> preferredRegions = const [],
+}) {
+  if (preferredRegions.isNotEmpty) {
+    String? bestPreferred;
+    for (final result in results) {
+      if (!result.stable) continue;
+      final region = result.region;
+      if (region != null && preferredRegions.contains(region)) {
+        if (result.ip == current) return current;
+        bestPreferred ??= result.ip;
+      }
+    }
+    if (bestPreferred != null) return bestPreferred;
+  }
   String? best;
   for (final result in results) {
-    if (!result.reachable || result.probeCount < 2 || result.probeCount != result.successCount) continue;
+    if (!result.stable) continue;
     if (result.ip == current) return current;
     best ??= result.ip;
   }
   return best;
 }
 
-int _compareCfProbeResults(MyPlanCfProbeResult a, MyPlanCfProbeResult b) {
+int compareCfProbeResults(
+  MyPlanCfProbeResult a,
+  MyPlanCfProbeResult b, {
+  List<String> preferredRegions = const [],
+}) {
   if (a.reachable != b.reachable) {
     return a.reachable ? -1 : 1;
   }
@@ -985,21 +1089,37 @@ int _compareCfProbeResults(MyPlanCfProbeResult a, MyPlanCfProbeResult b) {
   if (lossCmp != 0) {
     return lossCmp;
   }
-  final rttCmp = a.effectiveRttMs.compareTo(b.effectiveRttMs);
-  if (rttCmp != 0) return rttCmp;
-  final aHasBw = a.downloadMbps != null;
-  final bHasBw = b.downloadMbps != null;
-  if (aHasBw != bHasBw) {
-    return aHasBw ? -1 : 1;
+  final aZero = a.downloadStatus == 'zero';
+  final bZero = b.downloadStatus == 'zero';
+  if (aZero != bZero) {
+    return aZero ? 1 : -1;
   }
-  if (aHasBw && bHasBw) {
-    final bwCmp = b.downloadMbps!.compareTo(a.downloadMbps!);
-    if (bwCmp != 0) {
-      return bwCmp;
+  if (preferredRegions.isNotEmpty) {
+    final aRegion = a.region;
+    final bRegion = b.region;
+    final aPref = aRegion != null && preferredRegions.contains(aRegion);
+    final bPref = bRegion != null && preferredRegions.contains(bRegion);
+    if (aPref != bPref) {
+      return aPref ? -1 : 1;
     }
   }
-  return 0;
+  final aScore = a.effectiveRttMs + ((a.jitterMs ?? 0) ~/ 2);
+  final bScore = b.effectiveRttMs + ((b.jitterMs ?? 0) ~/ 2);
+  if (aScore != bScore) {
+    return aScore.compareTo(bScore);
+  }
+  final aH3 = a.h3Ok == true;
+  final bH3 = b.h3Ok == true;
+  if (aH3 != bH3) {
+    return aH3 ? -1 : 1;
+  }
+  final aBw = a.downloadMbps ?? 0.0;
+  final bBw = b.downloadMbps ?? 0.0;
+  return bBw.compareTo(aBw);
 }
+
+int _compareCfProbeResults(MyPlanCfProbeResult a, MyPlanCfProbeResult b) =>
+    compareCfProbeResults(a, b);
 
 Future<List<MyPlanCfProbeResult>> probeCloudflareCandidates({
   List<CloudflareProbeCandidate> candidates = curatedCloudflareProbeCandidates,
@@ -1069,6 +1189,7 @@ Future<List<MyPlanCfProbeResult>> runCloudflareTwoStageProbe({
   bool ipv6 = false,
   int sampleCount = defaultCloudflareSampleCount,
   List<String> customCidrs = const [],
+  List<String> preferredRegions = const [],
   Random? random,
   String sniHost = defaultCloudflareProbeHost,
   Duration timeout = const Duration(milliseconds: 2500),
@@ -1079,6 +1200,7 @@ Future<List<MyPlanCfProbeResult>> runCloudflareTwoStageProbe({
   Duration downloadTimeout = defaultCloudflareDownloadTimeout,
   int downloadMaxBytes = cloudflareBandwidthCapBytes,
   int downloadTopCount = defaultCloudflareDownloadTopCount,
+  double? stopAtMbps,
   MyPlanCfProbeFn probeFn = defaultCloudflareHttpsProbe,
   MyPlanCfBandwidthProbeFn bandwidthProbeFn = defaultCloudflareBandwidthProbe,
   void Function(
@@ -1101,7 +1223,7 @@ Future<List<MyPlanCfProbeResult>> runCloudflareTwoStageProbe({
     return const [];
   }
 
-  final stage1 = await probeCloudflareCandidates(
+  final rawStage1 = await probeCloudflareCandidates(
     candidates: effectiveCandidates,
     sniHost: sniHost,
     timeout: timeout,
@@ -1117,9 +1239,14 @@ Future<List<MyPlanCfProbeResult>> runCloudflareTwoStageProbe({
       );
     },
   );
+  final stage1 = List<MyPlanCfProbeResult>.from(rawStage1)
+    ..sort(
+      (a, b) =>
+          compareCfProbeResults(a, b, preferredRegions: preferredRegions),
+    );
 
   if (!enableDownloadTest) {
-    return stage1;
+    return List.unmodifiable(stage1);
   }
 
   final effectiveTopCount = downloadTopCount.clamp(1, defaultCloudflareDownloadTopCount);
@@ -1130,7 +1257,7 @@ Future<List<MyPlanCfProbeResult>> runCloudflareTwoStageProbe({
     }
   }
   if (topIndices.isEmpty) {
-    return stage1;
+    return List.unmodifiable(stage1);
   }
 
   final effectiveCap = downloadMaxBytes.clamp(1, cloudflareBandwidthCapBytes);
@@ -1160,9 +1287,17 @@ Future<List<MyPlanCfProbeResult>> runCloudflareTwoStageProbe({
       topIndices.length,
       nextItem,
     );
+    if (stopAtMbps != null &&
+        stopAtMbps > 0 &&
+        bw.ok &&
+        (bw.downloadMbps ?? 0) >= stopAtMbps) {
+      break;
+    }
   }
 
-  updated.sort(_compareCfProbeResults);
+  updated.sort(
+    (a, b) => compareCfProbeResults(a, b, preferredRegions: preferredRegions),
+  );
   return List.unmodifiable(updated);
 }
 

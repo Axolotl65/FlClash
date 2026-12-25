@@ -947,7 +947,7 @@ MyPlanNodeSummary _nodeSummary(Map<String, Object?> value) {
     healthSummary: _optionalString(value['health_summary']) ?? '',
     statusText: _optionalString(value['status_text']) ?? '',
     canActAsEntry: value['can_act_as_entry'] != false,
-    canActAsEgress: value['can_act_as_egress'] == true,
+    canActAsEgress: value['can_act_as_egress'] as bool?,
     hasSocks5Egress: value['has_socks5_egress'] == true,
     supportsWarp: value['supports_warp'] == true,
     recentPingMs: _optionalDouble(value['recent_ping_ms']),

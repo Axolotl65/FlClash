@@ -49,7 +49,6 @@ const myPlanNormalHiddenSceneKeys = <String>{
   'Google',
   'GitHub',
   'Academic',
-  'CDN',
   'Telegram',
   'Social',
   'Games',
@@ -1212,16 +1211,15 @@ class MyPlanRoutingTreeNodeOption {
     required this.name,
     this.role = 'edge',
     this.canActAsEntry = true,
-    this.canActAsEgress = false,
+    bool? canActAsEgress,
     this.hasSocks5Egress = false,
     this.supportsWarp = false,
     this.defaultPlanId = '',
     this.fixedPlanId = '',
     this.entryPlans,
-  });
+  }) : canActAsEgress = canActAsEgress ?? role == 'egress';
 
-  bool get isEgressCapable =>
-      role.trim().toLowerCase() == 'egress' || canActAsEgress;
+  bool get isEgressCapable => canActAsEgress;
 
   bool get isEdgeActingAsEgress =>
       role.trim().toLowerCase() != 'egress' && canActAsEgress;
@@ -1241,7 +1239,7 @@ class MyPlanRoutingTreeNodeOption {
       name: rawName.isNotEmpty ? rawName : rawId,
       role: rawRole == 'egress' ? 'egress' : 'edge',
       canActAsEntry: json['can_act_as_entry'] != false,
-      canActAsEgress: json['can_act_as_egress'] == true,
+      canActAsEgress: json['can_act_as_egress'] as bool?,
       hasSocks5Egress: json['has_socks5_egress'] == true,
       supportsWarp: json['supports_warp'] == true,
       defaultPlanId: json['default_plan_id'] as String? ?? '',
@@ -1582,7 +1580,9 @@ class MyPlanRoutingTree {
   final List<MyPlanOutboundProfile> outboundProfiles;
   final Map<String, MyPlanSceneRoute> scenes;
   final List<MyPlanCustomRuleGroup> customRuleGroups;
-  final List<MyPlanRoutingTreeNodeOption> nodeOptions;
+  final List<MyPlanRoutingTreeNodeOption>? _nodeOptions;
+  bool get hasNodeOptions => _nodeOptions != null;
+  List<MyPlanRoutingTreeNodeOption> get nodeOptions => _nodeOptions ?? const [];
   final List<MyPlanExternalNode> externalNodes;
   final MyPlanAdminRoutingBaseline? adminBaseline;
   final MyPlanAnthropicGuard anthropicGuard;
@@ -1596,12 +1596,12 @@ class MyPlanRoutingTree {
     this.outboundProfiles = const [],
     this.scenes = const {},
     this.customRuleGroups = const [],
-    this.nodeOptions = const [],
+    List<MyPlanRoutingTreeNodeOption>? nodeOptions,
     this.externalNodes = const [],
     this.adminBaseline,
     this.anthropicGuard = const MyPlanAnthropicGuard(),
     this.updatedAt,
-  });
+  }) : _nodeOptions = nodeOptions;
 
   MyPlanOutboundProfile? outboundById(String id) {
     final target = id.trim();
@@ -1742,7 +1742,9 @@ class MyPlanRoutingTree {
       outboundProfiles: List.unmodifiable(parsedOutbounds),
       scenes: Map.unmodifiable(parsedScenes),
       customRuleGroups: List.unmodifiable(parsedCustomGroups),
-      nodeOptions: List.unmodifiable(parsedNodeOptions),
+      nodeOptions: json.containsKey('node_options')
+          ? List.unmodifiable(parsedNodeOptions)
+          : null,
       externalNodes: List.unmodifiable(parsedExternalNodes),
       adminBaseline: baselineRaw is Map
           ? MyPlanAdminRoutingBaseline.fromJson(
@@ -1778,7 +1780,7 @@ class MyPlanRoutingTree {
     if (routingSource != null) 'routing_source': routingSource,
     if (effectiveDefaultProtocol != null)
       'effective_default_protocol': effectiveDefaultProtocol,
-    if (nodeOptions.isNotEmpty)
+    if (hasNodeOptions)
       'node_options': [for (final opt in nodeOptions) opt.toJson()],
     if (externalNodes.isNotEmpty)
       'external_nodes': [for (final ext in externalNodes) ext.toJson()],
@@ -1813,7 +1815,7 @@ class MyPlanRoutingTree {
           : this.customRuleGroups,
       nodeOptions: nodeOptions != null
           ? List.unmodifiable(nodeOptions)
-          : this.nodeOptions,
+          : _nodeOptions,
       externalNodes: externalNodes != null
           ? List.unmodifiable(externalNodes)
           : this.externalNodes,
@@ -1946,6 +1948,7 @@ class MyPlanRoutingTree {
           other.customRuleGroups,
           customRuleGroups,
         ) &&
+        other.hasNodeOptions == hasNodeOptions &&
         _nodeOptionListEq.equals(other.nodeOptions, nodeOptions) &&
         _externalNodeListEq.equals(other.externalNodes, externalNodes) &&
         other.adminBaseline == adminBaseline &&
@@ -1962,6 +1965,7 @@ class MyPlanRoutingTree {
     _outboundProfileListEq.hash(outboundProfiles),
     _sceneMapEq.hash(scenes),
     _customRuleGroupListEq.hash(customRuleGroups),
+    hasNodeOptions,
     _nodeOptionListEq.hash(nodeOptions),
     _externalNodeListEq.hash(externalNodes),
     adminBaseline,

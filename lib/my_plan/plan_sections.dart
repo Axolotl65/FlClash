@@ -1277,10 +1277,15 @@ class _MyPlanAdvancedPrivacySectionState
             ListItem.toggle(
               key: const ValueKey('my_plan_adv_client_ipv6_toggle'),
               title: Text(strings.clientIpv6EnabledTitle),
-              value: routing.clientIpv6Enabled,
-              onChanged: (enabled) => unawaited(
-                _updateRouting(routing.copyWith(clientIpv6Enabled: enabled)),
-              ),
+              value: ref.watch(patchClashConfigProvider.select((c) => c.ipv6)),
+              onChanged: (enabled) {
+                ref
+                    .read(patchClashConfigProvider.notifier)
+                    .update((state) => state.copyWith(ipv6: enabled));
+                unawaited(
+                  _updateRouting(routing.copyWith(clientIpv6Enabled: enabled)),
+                );
+              },
             ),
             ListItem<int>.options(
               key: const ValueKey('my_plan_adv_privacy_interval'),

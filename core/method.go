@@ -202,6 +202,7 @@ var methodHandlers = map[CoreMethod]methodHandler{
 	proxySelectMethod:     withArguments(handleChangeProxy),
 	proxyDefinitionMethod: withFallible(handleGetProxyDefinition),
 	cfProbeMethod:         withFallible(handleCfProbe),
+	cfSweepMethod:         withFallible(handleCfSweep),
 	cfQualityMethod:       withFallible(handleCFQuality),
 	cfCandidateMethod:     withFallible(handleCfCandidate),
 	proxyTestDelayMethod:  withArguments(handleTestDelay),

@@ -22,6 +22,7 @@ enum CoreMethod {
   proxySelect('proxy.select'),
   proxyDefinition('proxy.definition'),
   cfProbe('probe.cfPhysical'),
+  cfSweep('probe.cfSweep'),
   cfQuality('cf.quality'),
   cfCandidate('probe.cfCandidate'),
   proxyTestDelay('proxy.testDelay'),

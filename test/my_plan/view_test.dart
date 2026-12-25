@@ -1809,7 +1809,7 @@ void main() {
       await tapVisible(tester, find.byKey(const Key('routing_expand_all')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
-      expect(find.text('直出公网'), findsOneWidget);
+      expect(find.text('使用入口节点出口'), findsOneWidget);
       expect(find.text('Cloudflare WARP'), findsOneWidget);
       expect(
         find.descendant(

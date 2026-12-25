@@ -661,7 +661,7 @@ class _MyPlanRoutingTreeSectionState
     return generateSection(
       title: strings.basicOverviewLabel,
       items: [
-        for (final sceneKey in const ['AdBlock', 'YouTube', 'Media']) ...[
+        for (final sceneKey in const ['AdBlock', 'YouTube', 'Media', 'CDN']) ...[
           DecorationListItem(
             key: Key('narrow_basic_scene_$sceneKey'),
             onPressed: _saving ? null : () => _openSceneSheet(sceneKey),
@@ -736,7 +736,7 @@ class _MyPlanRoutingTreeSectionState
         ListItem(
           key: const Key('narrow_admin_managed_summary'),
           title: Text(
-            strings.isZh ? '其他 12 项分流策略' : '12 Admin-Managed Policies',
+            strings.isZh ? '其他 11 项分流策略' : '11 Admin-Managed Policies',
           ),
           subtitle: Text(
             strings.isZh

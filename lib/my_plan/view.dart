@@ -1557,45 +1557,42 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
             ),
             if (!trialActive &&
                 routingResult != null &&
-                routingResult != MyPlanRoutingResult.rejected) ...[
-              const SizedBox(height: 12),
-              _centeredSingleColumn(
-                generateSection(
-                  items: [
-                    DecorationListItem(
-                      key: const ValueKey('routing_sync_status'),
-                      title: Text(routingStrings.syncStatus(routingResult)),
-                      trailing: needsImport && subscriptionUrl != null
-                          ? TonalButton(
-                              size: TonalButtonSize.compact,
-                              glyph: AppGlyphs.addCircle,
-                              label: routingStrings.importSubscription,
-                              onPressed: busy
-                                  ? null
-                                  : () => unawaited(
-                                      _addSubscriptionProfile(
-                                        subscriptionUrl,
-                                        remoteUpdatedAt: routingTree?.updatedAt,
-                                      ),
+                routingResult != MyPlanRoutingResult.rejected &&
+                (needsImport || needsCheck || retryLocal)) ...[
+              const SizedBox(height: 10),
+              generateSection(
+                items: [
+                  DecorationListItem(
+                    key: const ValueKey('routing_sync_status'),
+                    title: Text(routingStrings.syncStatus(routingResult)),
+                    trailing: needsImport && subscriptionUrl != null
+                        ? TonalButton(
+                            size: TonalButtonSize.compact,
+                            glyph: AppGlyphs.addCircle,
+                            label: routingStrings.importSubscription,
+                            onPressed: busy
+                                ? null
+                                : () => unawaited(
+                                    _addSubscriptionProfile(
+                                      subscriptionUrl,
+                                      remoteUpdatedAt: routingTree?.updatedAt,
                                     ),
-                            )
-                          : needsCheck || retryLocal
-                          ? TonalButton(
-                              size: TonalButtonSize.compact,
-                              glyph: AppGlyphs.sync,
-                              label: needsCheck
-                                  ? routingStrings.recheck
-                                  : routingStrings.retryLocal,
-                              onPressed: busy
-                                  ? null
-                                  : () => unawaited(
-                                      _saveRoutingTree(session, null),
-                                    ),
-                            )
-                          : null,
-                    ),
-                  ],
-                ),
+                                  ),
+                          )
+                        : TonalButton(
+                            size: TonalButtonSize.compact,
+                            glyph: AppGlyphs.sync,
+                            label: needsCheck
+                                ? routingStrings.recheck
+                                : routingStrings.retryLocal,
+                            onPressed: busy
+                                ? null
+                                : () => unawaited(
+                                    _saveRoutingTree(session, null),
+                                  ),
+                          ),
+                  ),
+                ],
               ),
             ],
             if (matchedProfile != null &&
@@ -1603,7 +1600,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                 integrityReport.hasIssue &&
                 !needsCheck &&
                 (integrityReport.isModified || !retryLocal)) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               _buildIntegrityBanner(
                 context: context,
                 session: session,
@@ -1615,13 +1612,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               ),
             ],
             if (!trialActive) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               MyPlanSegmentedTabBar(
                 activeTab: effectiveTab,
                 isAdvancedMode: isAdvancedMode,
                 onSelectTab: (tab) => setState(() => _activeTab = tab),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               switch (effectiveTab) {
                 MyPlanTab.routing when needsCheck => const SizedBox.shrink(),
                 MyPlanTab.routing => _buildRoutingTab(
@@ -1742,12 +1739,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   }
 
   Widget _centeredSingleColumn(Widget child) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: child,
-      ),
-    );
+    return child;
   }
 
   Widget _buildRulesTab({
@@ -1913,7 +1905,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               _openServerRouterSheet(session, edgeNodes, matchedProfile),
             ),
           ),
-        if (effectiveCfMode != 'off' && matchedProfile != null)
+        if (isAdvancedMode && effectiveCfMode != 'off' && matchedProfile != null)
           ListItem(
             key: const Key('my_plan_cf_optimizer_entry'),
             leading: const GlyphIcon(AppGlyphs.bolt),
@@ -2082,6 +2074,76 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                       ),
                     ),
               ],
+            ),
+          if (isAdvancedMode && edgeNodes.isNotEmpty)
+            Builder(
+              builder: (context) {
+                final ipv6Master = ref.watch(
+                  patchClashConfigProvider.select((c) => c.ipv6),
+                );
+                final overrides = ports.nodeIpVersionOverrides;
+                return generateSection(
+                  title: routingStrings.isZh
+                      ? '按节点 IP 协议分流（IPv4 / IPv6）'
+                      : 'Per-node IP stack (IPv4 / IPv6)',
+                  footer: ipv6Master
+                      ? (routingStrings.isZh
+                          ? '总开关已开启；可按主机节点单独指定 IPv4/IPv6 策略，CF 优选会自动匹配对应协议槽位。'
+                          : 'Master IPv6 switch is ON. Override IP stack per host.')
+                      : (routingStrings.isZh
+                          ? 'IPv6 总开关已关闭，所有节点已强制锁定仅 IPv4（优先听从总开关）。'
+                          : 'Master IPv6 switch is OFF; all nodes are locked to IPv4-only.'),
+                  items: [
+                    ListItem.toggle(
+                      key: const Key('my_plan_ipv6_master_toggle'),
+                      title: Text(
+                        routingStrings.isZh ? 'IPv6 总开关' : 'IPv6 Master Switch',
+                      ),
+                      subtitle: Text(
+                        ipv6Master
+                            ? (routingStrings.isZh ? '已开启（允许下方按节点分流）' : 'Enabled')
+                            : (routingStrings.isZh ? '已关闭（全局强制 IPv4）' : 'Disabled (IPv4 only)'),
+                      ),
+                      value: ipv6Master,
+                      onChanged: (enabled) {
+                        ref
+                            .read(patchClashConfigProvider.notifier)
+                            .update((state) => state.copyWith(ipv6: enabled));
+                        unawaited(
+                          ref
+                              .read(setupActionProvider.notifier)
+                              .applyProfile(silence: true),
+                        );
+                      },
+                    ),
+                    if (ipv6Master)
+                      for (final node in edgeNodes)
+                        ListItem<String>.options(
+                          key: Key('my_plan_node_ip_version_${node.nodeId}'),
+                          title: Text(node.name),
+                          value: overrides[node.nodeId] ?? '',
+                          options: const ['', ...allowedNodeIpVersions],
+                          textBuilder: (v) =>
+                              formatNodeIpVersionLabel(v.isEmpty ? null : v),
+                          onChanged: (next) {
+                            ref
+                                .read(myPlanPortSettingsProvider.notifier)
+                                .update(
+                                  (state) => state.withNodeIpVersionOverride(
+                                    node.nodeId,
+                                    next.isEmpty ? null : next,
+                                  ),
+                                );
+                            unawaited(
+                              ref
+                                  .read(setupActionProvider.notifier)
+                                  .applyProfile(silence: true),
+                            );
+                          },
+                        ),
+                  ],
+                );
+              },
             ),
           listsAndLocalSection,
           ?portsSection,

@@ -3,8 +3,10 @@ import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/clash_config.dart';
 
 import 'cf_directions.dart';
+import 'cf_settings.dart';
 import 'local_routing.dart';
 
+export 'cf_settings.dart';
 export 'local_routing.dart';
 
 const myPlanPortsPreferenceKey = 'myPlanPortSettings';
@@ -17,6 +19,7 @@ const myPlanDirectPortSubRuleName = 'my-plan-direct-sub';
 const _minExclusivePort = 1024;
 const _maxExclusivePort = 49151;
 const _portListEq = ListEquality<String>();
+const _strMapEq = MapEquality<String, String>();
 
 enum MyPlanPortKind { global, rule, direct }
 
@@ -30,6 +33,8 @@ class MyPlanPortSettings {
   final List<String> globalPortDirectExceptions;
   final List<String> directPortProxyExceptions;
   final List<CfPreference> cfPreferences;
+  final CfOptimizerSettings cfOptimizerSettings;
+  final Map<String, String> nodeIpVersionOverrides;
   final MyPlanLocalRouting localRouting;
 
   const MyPlanPortSettings({
@@ -42,6 +47,8 @@ class MyPlanPortSettings {
     this.globalPortDirectExceptions = const [],
     this.directPortProxyExceptions = const [],
     this.cfPreferences = const [],
+    this.cfOptimizerSettings = const CfOptimizerSettings(),
+    this.nodeIpVersionOverrides = const {},
     this.localRouting = const MyPlanLocalRouting(),
   });
 
@@ -50,9 +57,27 @@ class MyPlanPortSettings {
   bool get hasAnyActiveOverlay =>
       hasAnyEnabled ||
       localRouting.hasAnyActiveRule ||
+      cfOptimizerSettings.hasAnyProfileSelection ||
+      nodeIpVersionOverrides.isNotEmpty ||
       cfPreferences.any(
         (choice) => choice.upload != null || choice.download != null,
       );
+
+  MyPlanPortSettings withNodeIpVersionOverride(
+    String nodeId,
+    String? ipVersion,
+  ) {
+    final key = nodeId.trim();
+    if (key.isEmpty) return this;
+    final next = Map<String, String>.from(nodeIpVersionOverrides);
+    final cleaned = ipVersion?.trim() ?? '';
+    if (cleaned.isEmpty || !allowedNodeIpVersions.contains(cleaned)) {
+      next.remove(key);
+    } else {
+      next[key] = cleaned;
+    }
+    return copyWith(nodeIpVersionOverrides: next);
+  }
 
   CfPreference? choiceFor(int profileId, CfPlan plan) =>
       cfPreferences.firstWhereOrNull(
@@ -109,6 +134,8 @@ class MyPlanPortSettings {
     List<String>? globalPortDirectExceptions,
     List<String>? directPortProxyExceptions,
     List<CfPreference>? cfPreferences,
+    CfOptimizerSettings? cfOptimizerSettings,
+    Map<String, String>? nodeIpVersionOverrides,
     MyPlanLocalRouting? localRouting,
   }) {
     return MyPlanPortSettings(
@@ -127,6 +154,10 @@ class MyPlanPortSettings {
       cfPreferences: cfPreferences == null
           ? this.cfPreferences
           : List.unmodifiable(cfPreferences),
+      cfOptimizerSettings: cfOptimizerSettings ?? this.cfOptimizerSettings,
+      nodeIpVersionOverrides: nodeIpVersionOverrides == null
+          ? this.nodeIpVersionOverrides
+          : Map.unmodifiable(nodeIpVersionOverrides),
       localRouting: localRouting ?? this.localRouting,
     );
   }
@@ -144,12 +175,28 @@ class MyPlanPortSettings {
       'directPortProxyExceptions': directPortProxyExceptions,
     if (cfPreferences.isNotEmpty)
       'cfPreferences': cfPreferences.map(encodeCfPreference).toList(),
+    if (cfOptimizerSettings != const CfOptimizerSettings())
+      'cfOptimizerSettings': cfOptimizerSettings.toJson(),
+    if (nodeIpVersionOverrides.isNotEmpty)
+      'nodeIpVersionOverrides': nodeIpVersionOverrides,
     'localRouting': localRouting.toJson(),
   };
 
   factory MyPlanPortSettings.fromJson(Map<String, Object?> json) {
     final rawLocalRouting = json['localRouting'];
+    final rawOptimizer = json['cfOptimizerSettings'];
     final choices = json['cfPreferences'];
+    final rawIpVersions = json['nodeIpVersionOverrides'];
+    final parsedIpVersions = <String, String>{};
+    if (rawIpVersions is Map) {
+      for (final entry in rawIpVersions.entries) {
+        final key = entry.key.toString().trim();
+        final val = entry.value?.toString().trim() ?? '';
+        if (key.isNotEmpty && allowedNodeIpVersions.contains(val)) {
+          parsedIpVersions[key] = val;
+        }
+      }
+    }
     return MyPlanPortSettings(
       globalEnabled: json['globalEnabled'] == true,
       globalPort: _validPort(json['globalPort'], defaultMyPlanGlobalPort),
@@ -166,6 +213,12 @@ class MyPlanPortSettings {
       cfPreferences: choices is List
           ? List.unmodifiable(choices.cast<Map>().map(parseCfPreference))
           : const [],
+      cfOptimizerSettings: rawOptimizer is Map
+          ? CfOptimizerSettings.fromJson(
+              Map<String, Object?>.from(rawOptimizer),
+            )
+          : const CfOptimizerSettings(),
+      nodeIpVersionOverrides: Map.unmodifiable(parsedIpVersions),
       localRouting: rawLocalRouting is Map
           ? MyPlanLocalRouting.fromJson(
               Map<String, Object?>.from(rawLocalRouting),
@@ -219,6 +272,11 @@ class MyPlanPortSettings {
           other.cfPreferences,
           cfPreferences,
         ) &&
+        other.cfOptimizerSettings == cfOptimizerSettings &&
+        _strMapEq.equals(
+          other.nodeIpVersionOverrides,
+          nodeIpVersionOverrides,
+        ) &&
         other.localRouting == localRouting;
   }
 
@@ -233,6 +291,8 @@ class MyPlanPortSettings {
     _portListEq.hash(globalPortDirectExceptions),
     _portListEq.hash(directPortProxyExceptions),
     const ListEquality<CfPreference>().hash(cfPreferences),
+    cfOptimizerSettings,
+    _strMapEq.hash(nodeIpVersionOverrides),
     localRouting,
   );
 }

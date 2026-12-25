@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:fl_clash/common/path.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:yaml/yaml.dart';
 
 import 'models.dart';
 import 'profile_integrity.dart';
@@ -30,6 +33,50 @@ String subscriptionVersion(Map<String, List<String>> headers) {
     return value;
   }
   return '';
+}
+
+// A direct XHTTP route also carries a plan, even with both CF flags off.
+Map<String, String> _proxyRenames((Uint8List, Uint8List) files) {
+  ({Map<String, String?> plans, Set<String> names}) index(Uint8List bytes) {
+    final yaml = loadYaml(utf8.decode(bytes));
+    final plans = <String, String?>{};
+    final names = <String>{};
+    final duplicates = <String>{};
+    if (yaml case {'proxies': final List proxies}) {
+      for (final proxy in proxies) {
+        if (proxy case {'name': final String name}) {
+          if (!names.add(name)) duplicates.add(name);
+          if (proxy case {
+            'network': 'xhttp',
+            'x-horizon-cf': {'version': 1, 'plan': final String plan},
+          } when plan.trim().isNotEmpty && name.trim().isNotEmpty) {
+            plans[plan] = plans.containsKey(plan) ? null : name;
+          }
+        }
+      }
+    }
+    plans.removeWhere((_, name) => duplicates.contains(name));
+    return (plans: plans, names: names);
+  }
+
+  try {
+    final old = index(files.$1);
+    final next = index(files.$2);
+    return {
+      for (final plan in old.plans.keys)
+        if ((old.plans[plan], next.plans[plan]) case (
+          final String from,
+          final String to,
+        ) when !next.names.contains(from))
+          from: to,
+    };
+  } on YamlException {
+    // A core-accepted file outside the Dart YAML dialect has no safe mapping.
+    return const {};
+  } on FormatException {
+    // Encrypted profiles do not expose proxy names here.
+    return const {};
+  }
 }
 
 typedef MyPlanAppliedSubscription = ({int profileId, String version});
@@ -73,7 +120,8 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
     if (state?.input.profileId == id) state = null;
   }
 
-  Future<({Profile profile, bool alreadyApplied})> download(
+  Future<({Profile profile, bool alreadyApplied, Map<String, String> renames})>
+  download(
     Profile profile, {
     required ValidateConfig validate,
     bool importing = false,
@@ -139,6 +187,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
         return (
           profile: await profile.update(validate: validate),
           alreadyApplied: false,
+          renames: const <String, String>{},
         );
       }
       if (session == null || (!matched && previous!.accountKey.isEmpty)) {
@@ -158,15 +207,18 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       }
       var version = '';
       var digest = '';
+      var renames = const <String, String>{};
       final updated = await profile.update(
         validate: validate,
         beforeWrite: (headers, bytes) async {
           version = subscriptionVersion(headers);
           digest = sha256.convert(bytes).toString();
           if (!restore && previous != null && original != null) {
+            final readBytes = ref.read(myPlanProfileBytesReaderProvider);
+            Uint8List? originalBytes;
             final yaml = await computeProfileYamlSha256(
               original,
-              readBytes: ref.read(myPlanProfileBytesReaderProvider),
+              readBytes: (p) async => originalBytes = await readBytes(p),
             );
             final missing =
                 yaml.isEmpty &&
@@ -179,6 +231,15 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
                 previous.metaDigest != computeProfileMetaDigest(original)) {
               ref.read(myPlanProfileIntegrityTickProvider.notifier).bump();
               throw StateError('Local changes preserved');
+            }
+            final old = originalBytes;
+            if (tracked &&
+                previous.accountKey == account &&
+                original.selectedMap.isNotEmpty &&
+                old != null &&
+                yaml == previous.yamlSha256 &&
+                yaml != digest) {
+              renames = await compute(_proxyRenames, (old, bytes));
             }
           }
           checkCurrent();
@@ -213,7 +274,11 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       );
       checkCurrent();
       ref.read(myPlanProfileIntegrityTickProvider.notifier).bump();
-      return (profile: updated, alreadyApplied: alreadyApplied);
+      return (
+        profile: updated,
+        alreadyApplied: alreadyApplied,
+        renames: renames,
+      );
     } finally {
       if (_requests[id] == request) _requests.remove(id);
     }

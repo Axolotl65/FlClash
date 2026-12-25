@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cf_auto_selection.dart';
 import 'cf_optimizer.dart';
+import 'cf_selection.dart';
 import 'device_trust.dart';
 import 'models.dart';
 import 'port_state.dart';
@@ -83,10 +84,7 @@ void registerMyPlanListeners(
     },
   );
 
-  container.listen(routeTrackerProvider.select((state) => state.hostEpoch), (
-    _,
-    _,
-  ) {
+  container.listen(cfNetworkEpochProvider, (_, _) {
     final ports = container.read(myPlanPortSettingsProvider);
     final keep = ports.cfPreferences
         .where((c) => c.mode != CfMode.auto)

@@ -160,6 +160,10 @@ class MyPlanDeviceTrustStore {
 
   final Future<SharedPreferences?> Function() _prefsProvider;
   Future<void>? _activeTail;
+  final Set<int> _memoryManagedProfileIds = <int>{};
+
+  Set<int> get cachedManagedProfileIds =>
+      Set.unmodifiable(_memoryManagedProfileIds);
 
   static Future<SharedPreferences?> _defaultPrefsProvider() async {
     if (Platform.environment.containsKey('FLUTTER_TEST') &&
@@ -275,13 +279,17 @@ class MyPlanDeviceTrustStore {
     if (prefs == null) {
       return const MyPlanDeviceTrustState();
     }
+    final managedIds = _readManagedProfileIds(prefs);
+    _memoryManagedProfileIds
+      ..clear()
+      ..addAll(managedIds);
     return MyPlanDeviceTrustState(
       trustedDevice: _readBool(prefs, myPlanTrustedDevicePrefKey),
       wipePending: _readBool(prefs, myPlanWipeProfilesOnExitPrefKey),
       savedSession: decodeMyPlanSessionFromTrustStore(
         _readString(prefs, myPlanSavedSessionPrefKey),
       ),
-      managedProfileIds: _readManagedProfileIds(prefs),
+      managedProfileIds: managedIds,
     );
   }
 
@@ -340,6 +348,7 @@ class MyPlanDeviceTrustStore {
   }
 
   Future<void> recordManagedProfileId(int profileId) {
+    _memoryManagedProfileIds.add(profileId);
     return _enqueue(() async {
       final prefs = await _safePrefs();
       if (prefs == null) {

@@ -185,8 +185,7 @@ class _MyPlanRoutingMindmapCanvasState
   }
 
   bool get _showWarpTarget =>
-      widget.tree.hasAnyWarpCapableNode ||
-      widget.nodes.any((n) => n.supportsWarp) ||
+      _effectiveNodes.any((n) => n.canActAsEntry && n.supportsWarp) ||
       widget.tree.outboundProfiles.any(
         (p) => p.entryKind == 'managed' && p.exitMode == 'warp',
       );
@@ -488,7 +487,7 @@ class _MyPlanRoutingMindmapCanvasState
     }
 
     if (!widget.isAdvancedMode) {
-      for (final sceneKey in const ['AdBlock', 'YouTube', 'Media']) {
+      for (final sceneKey in const ['AdBlock', 'YouTube', 'Media', 'CDN']) {
         final route = widget.tree.sceneOf(sceneKey);
         addRuleEdge('scene:$sceneKey', route.action, route.outboundId);
       }
@@ -1125,7 +1124,7 @@ class _MyPlanRoutingMindmapCanvasState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: _minCardGap,
             children: [
-              for (final sceneKey in const ['AdBlock', 'YouTube', 'Media'])
+              for (final sceneKey in const ['AdBlock', 'YouTube', 'Media', 'CDN'])
                 _buildSceneCard(
                   context,
                   sceneKey,
@@ -1137,7 +1136,7 @@ class _MyPlanRoutingMindmapCanvasState
                 context,
                 anchorId: 'scene:admin_managed',
                 widgetKey: const Key('canvas_admin_managed_summary'),
-                title: strings.isZh ? '其他 12 项分流策略' : '12 Admin Policies',
+                title: strings.isZh ? '其他 11 项分流策略' : '11 Admin Policies',
                 subtitle: strings.isZh
                     ? '由管理员默认策略托管（开启进阶模式可逐项定制）'
                     : 'Managed by baseline policy (unlock Advanced Mode to customize)',
@@ -1511,8 +1510,7 @@ class _MyPlanRoutingMindmapCanvasState
         context,
         anchorId: 'target:direct',
         widgetKey: const Key('canvas_target_direct'),
-        title: strings.isZh ? '直出公网' : 'Direct Exit',
-        subtitle: strings.isZh ? '由入口节点直出公网' : 'Exit directly from entry',
+        title: strings.isZh ? formatMyPlanExitModeLabel('direct') : 'Use entry as exit',
         activeFocusNodes: activeFocusNodes,
         hasFocus: hasFocus,
         onTap: () => _togglePinnedFocus('target:direct'),
@@ -1539,7 +1537,7 @@ class _MyPlanRoutingMindmapCanvasState
           ),
           subtitle: node.hasTelemetry
               ? null
-              : (strings.isZh ? '托管落地机' : 'Managed Egress'),
+              : (strings.isZh ? '托管出口节点' : 'Managed Egress'),
           subtitleWidget: node.hasTelemetry
               ? MyPlanNodeTelemetryText(
                   node: node,
@@ -1559,7 +1557,7 @@ class _MyPlanRoutingMindmapCanvasState
           context,
           anchorId: 'target:external:${ext.id}',
           widgetKey: Key('canvas_target_external_${ext.id}'),
-          title: '${ext.name} (${strings.isZh ? '外部落地' : 'External'})',
+          title: '${ext.name} (${strings.isZh ? '外部出口' : 'External'})',
           subtitle:
               '${formatMyPlanExternalProtocolLabel(ext.protocol)} / ${ext.endpointSummary}',
           activeFocusNodes: activeFocusNodes,

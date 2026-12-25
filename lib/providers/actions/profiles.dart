@@ -177,12 +177,21 @@ class ProfilesAction extends _$ProfilesAction {
         await clearEffect(profile.id);
         return;
       }
-      final newProfile = (restore ? profile : latest).copyWith(
+      final base = restore ? profile : latest;
+      final newProfile = base.copyWith(
         label: restore
             ? profile.label
             : latest.label.takeFirstValid([updated.label]),
         subscriptionInfo: updated.subscriptionInfo,
         lastUpdateDate: updated.lastUpdateDate,
+        selectedMap: download.renames.isEmpty
+            ? base.selectedMap
+            : latest.selectedMap.map((group, pick) => MapEntry(
+                group,
+                profile.selectedMap[group] == pick
+                    ? download.renames[pick] ?? pick
+                    : pick,
+              )),
       );
       ref.read(profilesProvider.notifier).put(newProfile);
       if (download.alreadyApplied) return;

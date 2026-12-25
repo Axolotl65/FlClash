@@ -38,6 +38,34 @@ ResponseBody _jsonBody(Object data, {int statusCode = 200}) =>
     );
 
 void main() {
+  test('explicit route grants override dashboard roles and capabilities', () {
+    const dashboard = [
+      MyPlanNodeSummary(
+        nodeId: 'old',
+        name: 'Old',
+        role: 'egress',
+        supportsWarp: true,
+        healthSummary: '',
+      ),
+    ];
+    const legacy = MyPlanRoutingTree();
+    expect(resolveEffectiveMyPlanNodes(dashboard, legacy).single.isEgressCapable, isTrue);
+    final empty = MyPlanRoutingTree.fromJson({'node_options': []}).copyWith();
+    expect(empty, isNot(legacy));
+    expect(empty.toJson()['node_options'], isEmpty);
+    expect(resolveEffectiveMyPlanNodes(dashboard, empty), isEmpty);
+    final tree = MyPlanRoutingTree.fromJson({
+      'node_options': [
+        {'node_id': 'old', 'role': 'egress', 'can_act_as_egress': false},
+        {'node_id': 'new', 'role': 'egress'},
+      ],
+    });
+    final nodes = resolveEffectiveMyPlanNodes(dashboard, tree);
+    expect(nodes.first.isEgressCapable, isFalse);
+    expect(nodes.first.supportsWarp, isFalse);
+    expect(nodes.last.isEgressCapable, isTrue);
+  });
+
   test(
     'RoutingTree JSON round-trip preserves outbound_profiles, external_nodes, anthropic_guard, custom_rule_groups, and omits read-only fields on PUT',
     () {

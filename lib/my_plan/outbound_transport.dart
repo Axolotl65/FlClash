@@ -1,3 +1,17 @@
+const entryPlanIntentAuto = '@auto';
+const entryPlanIntentDirect = '@direct';
+const entryPlanIntentRelay = '@relay';
+
+bool isEntryPlanIntent(String id) =>
+    id == entryPlanIntentAuto ||
+    id == entryPlanIntentDirect ||
+    id == entryPlanIntentRelay;
+
+String entryPlanCategory(MyPlanEntryPlan plan) =>
+    plan.uploadSource == 'direct' && plan.downloadSource == 'direct'
+    ? 'direct'
+    : 'relay';
+
 typedef MyPlanEntryPlan = ({
   String id,
   String label,
@@ -42,7 +56,21 @@ extension MyPlanEntrySources on List<MyPlanEntryPlan> {
   }) {
     final directions = choice.directions;
     if (directions == null) {
-      if (choice.planId.isEmpty || any((plan) => plan.id == choice.planId)) {
+      if (choice.planId.isEmpty) return null;
+      if (choice.planId == entryPlanIntentAuto) {
+        return isNotEmpty ? null : (zh ? '原方案已不可用，请重新选择' : 'Select an available plan.');
+      }
+      if (choice.planId == entryPlanIntentDirect) {
+        return any((plan) => entryPlanCategory(plan) == 'direct')
+            ? null
+            : (zh ? '当前节点暂无直连方案' : 'No direct plan available.');
+      }
+      if (choice.planId == entryPlanIntentRelay) {
+        return any((plan) => entryPlanCategory(plan) == 'relay')
+            ? null
+            : (zh ? '当前节点暂无中转方案' : 'No relay plan available.');
+      }
+      if (any((plan) => plan.id == choice.planId)) {
         return null;
       }
       return zh ? '原方案已不可用，请重新选择' : 'Select an available plan.';

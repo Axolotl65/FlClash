@@ -64,6 +64,7 @@ void main() {
   late File yaml;
   late HttpServer server;
   late String version;
+  late String proxies;
   late int status;
   late _TrialCore core;
   late _TrialSetup setup;
@@ -90,6 +91,7 @@ void main() {
     addTearDown(() => server.close(force: true));
     status = 200;
     version = v1;
+    proxies = 'proxies: []';
     trialRequests = [];
     dashboardGate = null;
     dashboardRequests = 0;
@@ -100,7 +102,7 @@ void main() {
       request.response
         ..statusCode = status
         ..headers.set('X-Horizon-Subscription-Version', version)
-        ..write('proxies: []\n# $version');
+        ..write('$proxies\n# $version');
       await request.response.close();
     });
     final url = Uri.parse(
@@ -275,6 +277,39 @@ void main() {
     container.read(profilesProvider.notifier).put(profile);
     return result.alreadyApplied;
   }
+
+  test('refresh migrates unique plan picks and preserves concurrent edits', () async {
+    String config(List<(String, String)> entries) => [
+      'proxies:',
+      for (final (name, plan) in entries)
+        '  - {name: $name, network: xhttp, x-horizon-cf: {version: 1, plan: $plan}}',
+    ].join('\n');
+    proxies = config([
+      ('Old', 'one'), ('Ambiguous', 'two'), ('Removed', 'three'),
+      ('Duplicate', 'four'), ('Duplicate', 'five'),
+    ]);
+    await refresh();
+    profile = profile.copyWith(selectedMap: {
+      'PROXY': 'Old', 'GLOBAL': 'Old', 'Auto': 'Old', 'Other': 'Ambiguous',
+      'Missing': 'Removed', 'Repeated': 'Duplicate',
+    });
+    container.read(currentProfileIdProvider.notifier).value = profile.id;
+    version = v2;
+    proxies = config([
+      ('New', 'one'), ('A', 'two'), ('B', 'two'), ('C', 'four'),
+    ]);
+    final action = container.read(profilesActionProvider.notifier);
+    when(() => core.validateConfig(any())).thenAnswer((_) async {
+      action.setSelection(profile.id, 'GLOBAL', 'A');
+      action.setSelection(profile.id, 'Auto', '');
+      return null;
+    });
+    await action.updateProfile(profile);
+    expect(container.read(currentProfileProvider)!.selectedMap, {
+      'PROXY': 'New', 'GLOBAL': 'A', 'Other': 'Ambiguous',
+      'Missing': 'Removed', 'Repeated': 'Duplicate',
+    });
+  });
 
   Future<void> coldStart(MyPlanSession saved) async {
     await MyPlanDeviceTrustStore.instance.saveTrustedSession(saved);

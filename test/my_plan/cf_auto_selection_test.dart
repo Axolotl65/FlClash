@@ -11,7 +11,9 @@ import 'package:fl_clash/my_plan/cf_auto_selection.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
 import 'package:fl_clash/my_plan/cf_optimizer_sheet.dart';
 import 'package:fl_clash/my_plan/cf_selection.dart';
+import 'package:fl_clash/my_plan/models.dart' show MyPlanSession;
 import 'package:fl_clash/my_plan/port_state.dart';
+import 'package:fl_clash/my_plan/state.dart';
 import 'package:fl_clash/my_plan/subscription_sync.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter/widgets.dart';
@@ -63,6 +65,177 @@ void main() {
     MyPlanCfHeaderCache.instance.clearMemory();
   });
 
+  testWidgets('keep recent samples on same-route refresh, discard on switch', (
+    tester,
+  ) async {
+    await useAppPaths(Directory.systemTemp);
+    final profile = Profile.normal(url: 'https://panel.example.test/sub');
+    final container = ProviderContainer(
+      overrides: [
+        currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+        profilesProvider.overrideWith(() => TestProfiles([profile])),
+        localIpProvider.overrideWithBuild((_, _) => '192.0.2.1'),
+      ],
+    );
+    addTearDown(container.dispose);
+    void login(String name) => container
+        .read(myPlanSessionProvider.notifier)
+        .signIn(
+          MyPlanSession(
+            server: Uri.parse('https://panel.example.test'),
+            username: name,
+            userAccessToken: '',
+            plan: null,
+          ),
+        );
+    login('one');
+    final route = container.read(cfSelectionRouteProvider);
+    final history = container.read(cfCandidateHistoryProvider);
+    const direction = CfProbeDirection.shared;
+    history.remember(plan, direction, false, [
+      for (var i = 1; i < 6; i++)
+        MyPlanCfProbeResult(
+          ip: '198.51.100.$i',
+          cidr: 'test',
+          reachable: true,
+          probeCount: 2,
+          successCount: i == 1 ? 1 : 2,
+        ),
+    ]);
+    final samples = history.sample(
+      plan: plan,
+      direction: direction,
+      ipv6: false,
+      count: 24,
+      customCidrs: const ['198.51.100.0/24'],
+      current: '198.51.100.2',
+    );
+    expect(samples, hasLength(24));
+    expect(samples.take(3).map((c) => c.ip), [
+      '198.51.100.2',
+      '198.51.100.3',
+      '198.51.100.4',
+    ]);
+    expect(samples.map((c) => c.ip).toSet(), hasLength(24));
+    login('one');
+    container
+        .read(profilesProvider.notifier)
+        .put(profile.copyWith(lastUpdateDate: DateTime.utc(2026)));
+    final tracker = container.read(routeTrackerProvider.notifier);
+    tracker.markPicked();
+    if (Platform.isMacOS) {
+      container.read(localIpProvider.notifier).value = null;
+      tracker.bumpHostEpoch();
+      container.read(localIpProvider.notifier).value = '192.0.2.1';
+    }
+    await tester.pump();
+    expect(container.read(cfSelectionRouteProvider), route);
+    expect(container.read(cfCandidateHistoryProvider), same(history));
+    login('two');
+    final switched = container.read(cfCandidateHistoryProvider);
+    expect(switched, isNot(same(history)));
+    if (Platform.isMacOS) {
+      container.read(localIpProvider.notifier).value = '192.0.2.2';
+    } else {
+      tracker.bumpHostEpoch();
+    }
+    expect(
+      container.read(cfSelectionRouteProvider).epoch,
+      greaterThan(route.epoch),
+    );
+    expect(container.read(cfCandidateHistoryProvider), isNot(same(switched)));
+  });
+
+  testWidgets('recheck the selected plan immediately before writing', (
+    tester,
+  ) async {
+    await useAppPaths(Directory.systemTemp);
+    final core = _Core();
+    when(() => core.readConfig(any())).thenAnswer(
+      (_) async => {
+        'proxies': [
+          {..._proxy, 'port': 8443},
+        ],
+      },
+    );
+    final container = ProviderContainer(
+      overrides: [
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+      ],
+    );
+    addTearDown(container.dispose);
+    final result = await applyCfSelection(
+      container,
+      plan: plan,
+      previous: null,
+      next: cfChoice(1, plan, CfMode.fixed, '192.0.2.1'),
+      current: () => true,
+    );
+    expect(result, CfApplyResult.stale);
+    expect(
+      container.read(myPlanPortSettingsProvider).choiceFor(1, plan),
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'interruption preserves measured results without selecting them',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      String? issue;
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          locale: const Locale('zh'),
+          child: MyPlanCfOptimizerSheet(
+            plan: plan,
+            issue: () => issue,
+            twoStageProbeRunner:
+                ({
+                  required ipv6,
+                  required sampleCount,
+                  required enableDownloadTest,
+                  required sniHost,
+                  required customCidrs,
+                  required onProgress,
+                }) async {
+                  const measured = MyPlanCfProbeResult(
+                    ip: '192.0.2.42',
+                    cidr: 'test',
+                    reachable: true,
+                    probeCount: 2,
+                    avgRttMs: 22,
+                  );
+                  onProgress(
+                    MyPlanCfProbeStage.latency,
+                    1,
+                    sampleCount,
+                    measured,
+                  );
+                  issue = '网络已切换，请重新打开优选';
+                  throw const FormatException('stopped');
+                },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final start = find.byKey(const Key('cf_probe_start_btn'));
+      await tester.ensureVisible(start);
+      await tester.pumpAndSettle();
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('192.0.2.42'));
+      await tester.pumpAndSettle();
+      expect(find.text(issue!), findsOneWidget);
+      expect(find.text('已完成 1 个，仅供参考'), findsOneWidget);
+      expect(find.text('22 ms'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test(
     'only sustained quality loss after 24 hours can restart an automatic attempt',
     () async {
@@ -78,14 +251,14 @@ void main() {
       );
       expect(
         restarted.due(
-          start.add(const Duration(hours: 23, minutes: 59)),
+          start.add(const Duration(minutes: 59)),
           degraded: true,
         ),
         isFalse,
       );
-      final tomorrow = start.add(const Duration(days: 1));
-      expect(restarted.due(tomorrow, degraded: false), isFalse);
-      expect(restarted.due(tomorrow, degraded: true), isTrue);
+      final later = start.add(const Duration(hours: 1));
+      expect(restarted.due(later, degraded: false), isFalse);
+      expect(restarted.due(later, degraded: true), isTrue);
       expect(CfAutoBudget(prefs, 2, plan).due(start, degraded: true), isTrue);
       final quality = CfAutoQuality();
       for (final sample in [
@@ -217,6 +390,11 @@ void main() {
             profileId: id,
             version: 'v1',
           )),
+          cfCnameLookupProvider.overrideWithValue(
+            (_, {required bool ipv6}) async => const [],
+          ),
+          cfAutoSweepProvider.overrideWithValue(null),
+          cfAutoBandwidthProbeProvider.overrideWithValue(null),
           cfAutoProbeProvider.overrideWithValue(
             (targets, current) => (ip, cidr, sni, timeout) async {
               if (!current()) throw const FormatException('stale');
@@ -305,7 +483,7 @@ void main() {
         expect(budget.due(DateTime.now(), degraded: true), isFalse);
         return;
       }
-      expect(calls, 2);
+      expect(calls, 3);
       if (change == 'mode') {
         await switchTo(Mode.direct);
       } else if (change == 'selection') {
@@ -318,7 +496,7 @@ void main() {
       await tester.pump();
       pending.complete();
       await tester.pump(const Duration(seconds: 2));
-      expect(calls, 2);
+      expect(calls, 3);
       expect(
         container.read(myPlanPortSettingsProvider).choiceFor(id, plan),
         degraded ? prior : null,
@@ -343,7 +521,7 @@ void main() {
                       builder: (_) => MyPlanCfOptimizerSheet(
                         plan: plan,
                         advanced: true,
-                        isCurrent: () => true,
+                        issue: () => null,
                         probeRunner: ({required sniHost}) async => [
                           MyPlanCfProbeResult(
                             ip: sniHost == 'up.example'
@@ -380,7 +558,7 @@ void main() {
         plan: plan,
         previous: null,
         independent: true,
-        pick: (targets, _) async =>
+        pick: (targets, _, _) async =>
             targets.contains(plan.upload) ? '192.0.2.1' : null,
       ),
       isNull,

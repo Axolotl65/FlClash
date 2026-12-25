@@ -54,6 +54,77 @@ void main() {
     await tap(tester, find.text('open'));
   }
 
+  testWidgets('changing entry recomputes primary and backup choices', (tester) async {
+    final tree = MyPlanRoutingTree.fromJson({
+      'node_options': [
+        for (final id in ['a', 'b', 'c'])
+          {
+            'node_id': id,
+            'can_act_as_egress': true,
+            'entry_plans': [
+              {'id': 'plan', 'label': 'Method $id', 'protocol': 'xhttp'},
+            ],
+            'default_plan_id': 'plan',
+          },
+      ],
+      'outbound_profiles': [
+        {
+          'id': 'one',
+          'entry_id': 'a',
+          'exit_mode': 'egress',
+          'exit_kind': 'managed',
+          'exit_id': 'b',
+          'egress_fallback_enabled': true,
+          'fallback_exits': [{'kind': 'managed', 'id': 'c'}],
+        },
+      ],
+    });
+    MyPlanOutboundProfile? saved;
+    await openSheet(tester, tree, (profile) => saved = profile);
+    expect(find.text('入站连接方式'), findsOneWidget);
+    expect(find.textContaining('Method a'), findsOneWidget);
+    expect(find.byKey(const Key('outbound_sheet_exit_managed_a')), findsNothing);
+    expect(find.byKey(const Key('outbound_sheet_exit_managed_c')), findsNothing);
+    expect(find.byKey(const Key('outbound_sheet_backup_add_managed_b')), findsNothing);
+    await tap(tester, find.byKey(const Key('outbound_sheet_managed_entry_c')));
+    expect(find.textContaining('Method c'), findsOneWidget);
+    expect(find.byKey(const Key('outbound_sheet_exit_managed_a')), findsOneWidget);
+    expect(find.byKey(const Key('outbound_sheet_backup_item_managed_c')), findsNothing);
+    await tap(tester, find.byTooltip(currentAppLocalizations.save));
+    expect(saved?.entryId, 'c');
+    expect(saved?.exitId, 'b');
+    expect(saved?.egressFallbackEnabled, isFalse);
+  });
+
+  testWidgets('a revoked backup stays visible until explicitly removed', (tester) async {
+    const tree = MyPlanRoutingTree(
+      nodeOptions: [
+        MyPlanRoutingTreeNodeOption(nodeId: 'entry', name: 'Entry'),
+        MyPlanRoutingTreeNodeOption(nodeId: 'exit', name: 'Exit', role: 'egress'),
+      ],
+      outboundProfiles: [
+        MyPlanOutboundProfile(
+          id: 'one', name: 'One', entryId: 'entry', exitMode: 'egress',
+          exitKind: 'managed', exitId: 'exit', egressFallbackEnabled: true,
+          fallbackExits: [MyPlanFallbackExitRef(kind: 'managed', id: 'old')],
+        ),
+      ],
+    );
+    MyPlanOutboundProfile? saved;
+    await openSheet(tester, tree, (profile) => saved = profile);
+    expect(find.text('备用出口已不可用，请移除'), findsOneWidget);
+    await tap(tester, find.byTooltip(currentAppLocalizations.save));
+    expect(saved, isNull);
+    await tap(
+      tester,
+      find.byKey(const Key('outbound_sheet_backup_remove_managed_old')),
+    );
+    expect(find.byKey(const Key('outbound_sheet_fallback_toggle')), findsNothing);
+    await tap(tester, find.byTooltip(currentAppLocalizations.save));
+    expect(saved?.egressFallbackEnabled, isFalse);
+    expect(saved?.fallbackExits, isEmpty);
+  });
+
   testWidgets('a revoked exit needs an explicit replacement', (tester) async {
     const tree = MyPlanRoutingTree(
       nodeOptions: [
@@ -79,7 +150,7 @@ void main() {
     await openSheet(tester, tree, (profile) => saved = profile);
     await tap(tester, find.byTooltip(currentAppLocalizations.save));
     expect(saved, isNull);
-    expect(find.text('原落地已不可用，请重新选择出口'), findsWidgets);
+    expect(find.text('原出口节点已不可用，请重新选择'), findsWidgets);
     await tap(tester, find.byKey(const Key('outbound_sheet_exit_managed_new')));
     await tap(tester, find.byTooltip(currentAppLocalizations.save));
     expect(saved?.exitId, 'new');
@@ -137,9 +208,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tap(tester, find.byKey(const Key('outbound_plan')));
-    await tap(tester, find.text('自定义上下行').last);
+    await tap(tester, find.text('XHTTP').last);
+    await tap(tester, find.byKey(const Key('outbound_xhttp_split_toggle')));
     await tap(tester, find.byKey(const Key('outbound_download_source')));
-    expect(find.text('Second · 本机'), findsNothing);
+    expect(find.text('Second / 本机'), findsNothing);
     await tap(tester, find.text('自有中转').last);
     expect(plans.validateTransport(draft, zh: true), isNotNull);
     await tester.enterText(
@@ -215,8 +287,7 @@ void main() {
           expect(find.text('管理员指定 · Local'), findsOneWidget);
           expect(find.byKey(const Key('outbound_plan')), findsNothing);
         } else {
-          await tap(tester, find.byKey(const Key('outbound_plan')));
-          await tap(tester, find.text('自定义上下行').last);
+          await tap(tester, find.byKey(const Key('outbound_xhttp_split_toggle')));
           expect(find.byKey(const Key('outbound_inbound')), findsNothing);
           await tap(tester, find.byKey(const Key('outbound_upload_source')));
           await tap(tester, find.text('自有中转').last);
@@ -258,4 +329,77 @@ void main() {
       },
     );
   }
+
+  testWidgets('normal mode hides H2/H3/relay specifics behind simple auto/direct/relay options', (
+    tester,
+  ) async {
+    const plans = [
+      (
+        id: 'direct-h3',
+        label: '直连 HTTP/3',
+        inboundId: 'in1',
+        protocol: 'xhttp',
+        allowCustomSources: true,
+        allowExternalRelay: false,
+        uploadSource: 'direct',
+        downloadSource: 'direct',
+      ),
+      (
+        id: 'hk-relay',
+        label: '香港 XHTTP 上行',
+        inboundId: 'in2',
+        protocol: 'xhttp',
+        allowCustomSources: true,
+        allowExternalRelay: false,
+        uploadSource: 'remote_host',
+        downloadSource: 'cloudflare',
+      ),
+      (
+        id: 'cf-h2',
+        label: 'CF H2',
+        inboundId: 'in2',
+        protocol: 'xhttp',
+        allowCustomSources: true,
+        allowExternalRelay: false,
+        uploadSource: 'cloudflare',
+        downloadSource: 'cloudflare',
+      ),
+    ];
+    MyPlanOutboundTransport draft = followEntryPlan;
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        locale: const Locale('zh'),
+        child: StatefulBuilder(
+          builder: (_, setState) => FormPage(
+            title: 'Test',
+            onSave: () {},
+            children: [
+              OutboundTransportSection(
+                plans: plans,
+                defaultId: 'direct-h3',
+                fixedId: '',
+                advanced: false,
+                value: draft,
+                onChanged: (value) => setState(() => draft = value),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.byKey(const Key('outbound_plan')));
+    expect(find.text('自动推荐'), findsWidgets);
+    expect(find.text('直连'), findsOneWidget);
+    expect(find.text('中转'), findsOneWidget);
+    expect(find.textContaining('HTTP/3'), findsNothing);
+    expect(find.textContaining('香港 XHTTP 上行'), findsNothing);
+    expect(find.textContaining('自定义上下行'), findsNothing);
+    await tap(tester, find.text('中转'));
+    expect(draft.planId, entryPlanIntentRelay);
+    expect(plans.validateTransport(draft, zh: true), isNull);
+  });
 }

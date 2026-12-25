@@ -214,7 +214,7 @@ class MyPlanNodeSummary {
     required this.healthSummary,
     this.statusText = '',
     this.canActAsEntry = true,
-    this.canActAsEgress = false,
+    bool? canActAsEgress,
     this.hasSocks5Egress = false,
     this.supportsWarp = false,
     this.recentPingMs,
@@ -223,7 +223,7 @@ class MyPlanNodeSummary {
     this.trafficPercent,
     this.quotaProtectionState = '',
     this.billingMultiplierMillis = defaultBillingMultiplierMillis,
-  });
+  }) : canActAsEgress = canActAsEgress ?? role == 'egress';
 
   MyPlanNodeSummary copyWith({
     String? nodeId,
@@ -277,8 +277,7 @@ class MyPlanNodeSummary {
     return '${multiplier}x';
   }
 
-  bool get isEgressCapable =>
-      role.trim().toLowerCase() == 'egress' || canActAsEgress;
+  bool get isEgressCapable => canActAsEgress;
 
   bool get isEdgeActingAsEgress =>
       role.trim().toLowerCase() != 'egress' && canActAsEgress;

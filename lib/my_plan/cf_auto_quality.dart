@@ -41,20 +41,24 @@ class CfAutoQuality {
   }
 }
 
-/// A reconnect, restart or plan revision must not restart the 24-hour budget.
+/// A reconnect, restart or plan revision must not restart the auto-probe cooldown.
 class CfAutoBudget {
-  CfAutoBudget(this._prefs, int profileId, CfPlan plan)
-    : _key = 'my_plan_cf_last_auto_${profileId}_${plan.plan}';
+  CfAutoBudget(
+    this._prefs,
+    int profileId,
+    CfPlan plan, {
+    this.cooldown = const Duration(hours: 1),
+  }) : _key = 'my_plan_cf_last_auto_${profileId}_${plan.plan}';
 
   final SharedPreferences _prefs;
   final String _key;
+  final Duration cooldown;
 
   bool due(DateTime now, {required bool degraded}) {
     if (!degraded) return false;
     final last = _prefs.getInt(_key);
     if (last == null) return true;
-    return now.millisecondsSinceEpoch - last >=
-        const Duration(days: 1).inMilliseconds;
+    return now.millisecondsSinceEpoch - last >= cooldown.inMilliseconds;
   }
 
   Future<void> start(DateTime now) async {

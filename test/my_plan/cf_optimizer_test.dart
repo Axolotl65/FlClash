@@ -33,6 +33,7 @@ void main() {
     expect(isOfficialCloudflareCidrIp('104.16.0.1'), isTrue);
     expect(isOfficialCloudflareCidrIp('104.24.5.9'), isTrue);
     expect(isOfficialCloudflareCidrIp('172.64.0.1'), isTrue);
+    expect(isOfficialCloudflareCidrIp('162.158.0.1'), isTrue);
     expect(isOfficialCloudflareCidrIp('162.159.135.42'), isTrue);
     expect(isOfficialCloudflareCidrIp('188.114.96.1'), isTrue);
     expect(isOfficialCloudflareCidrIp('2606:4700::1'), isTrue);
@@ -281,12 +282,18 @@ void main() {
     expect(testedIps, ['104.16.0.1', '104.16.0.2', '104.16.0.3']);
     expect(stageEvents, contains(MyPlanCfProbeStage.latency));
     expect(stageEvents, contains(MyPlanCfProbeStage.bandwidth));
+    // Lowest TTFB/RTT ranks first when all candidates are zero-loss and non-zero speed;
+    // download throughput is preserved as an auxiliary metric.
     expect(withDownload[0].ip, '104.16.0.1');
     expect(selectAutomaticCfIp(withDownload), '104.16.0.1');
-    expect(selectAutomaticCfIp(withDownload,current:'104.16.0.2'), '104.16.0.2');
-    expect(selectAutomaticCfIp([withDownload.first.copyWith(successCount:1)]),isNull);
+    expect(selectAutomaticCfIp(withDownload, current: '104.16.0.1'), '104.16.0.1');
+    expect(selectAutomaticCfIp([withDownload.first.copyWith(successCount: 1)]), isNull);
+    expect(withDownload[0].downloadMbps, 16.0);
+    expect(withDownload[0].downloadMBps, 2.0);
+    expect(withDownload[1].ip, '104.16.0.2');
     expect(withDownload[1].downloadMbps, 64.0);
     expect(withDownload[1].downloadMBps, 8.0);
+    expect(withDownload[2].ip, '104.16.0.3');
     expect(withDownload[0].downloadBytes, cloudflareBandwidthCapBytes);
     expect(withDownload[3].downloadMbps, isNull);
     expect(withDownload[4].downloadMbps, isNull);
@@ -357,7 +364,7 @@ void main() {
                   builder: (_) => MyPlanCfOptimizerSheet(
                     plan:plan,
                     previous: cfChoice(1,plan,CfMode.fixed,'192.0.2.10'),
-                    isCurrent: () => true,
+                    issue: () => null,
                     probeRunner: ({required sniHost}) async => const [
                       MyPlanCfProbeResult(
                         ip: '162.159.1.1',
@@ -455,7 +462,7 @@ void main() {
                   builder: (_) => MyPlanCfOptimizerSheet(
                     plan:plan,
                     previous: cfChoice(1,plan,CfMode.fixed,'192.0.2.10'),
-                    isCurrent: () => true,
+                    issue: () => null,
                     customCidrs: const ['2606:4700:4700::/48'],
                     twoStageProbeRunner: ({
                       required ipv6,
@@ -486,16 +493,16 @@ void main() {
     await tester.pumpAndSettle();
 
     // Default download switch is OFF, sample count is 48, stack is IPv4.
-    expect(find.text('48 个'), findsOneWidget);
+    expect(find.text('标准（48 个）'), findsOneWidget);
     expect(find.text('下载测速'), findsOneWidget);
     expect(find.text('立即测速'), findsOneWidget);
 
     // Toggle IPv6, change sample count to 96, and enable download switch.
     await tapVisible(tester, find.text('IPv6'));
     await tapVisible(tester, find.byKey(const Key('cf_sample_count_selector')));
-    await tapVisible(tester, find.text('96 个').last);
+    await tapVisible(tester, find.text('深度（96 个）').last);
     await tapVisible(tester, find.byKey(const Key('cf_download_test_switch')));
-    expect(find.text('96 个'), findsOneWidget);
+    expect(find.text('深度（96 个）'), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const Key('cf_probe_start_btn')));
     await tester.pump();

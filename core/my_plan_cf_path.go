@@ -81,7 +81,7 @@ func cfPhysicalPath(ctx context.Context) (cfNetworkPath, error) {
 	path, err := parseCfPhysicalPath(string(nwi), string(hardware), string(dns))
 	if err == nil {
 		cfPathCache.path = path
-		cfPathCache.until = time.Now().Add(time.Second)
+		cfPathCache.until = time.Now().Add(5 * time.Second)
 	}
 	return path, err
 }

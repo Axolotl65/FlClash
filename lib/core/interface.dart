@@ -36,7 +36,7 @@ abstract class CoreHandlerInterface {
       onStart: () {
         commonPrint.log(
           'Invoke method ${method.wireName} ${DateTime.now()} '
-          '${method == CoreMethod.cfQuality || method == CoreMethod.cfProbe || method == CoreMethod.cfCandidate ? '' : arguments}',
+          '${method == CoreMethod.cfQuality || method == CoreMethod.cfProbe || method == CoreMethod.cfSweep || method == CoreMethod.cfCandidate ? '' : arguments}',
         );
       },
       function: () => invokeMethod(
@@ -209,6 +209,7 @@ abstract class CoreHandlerInterface {
     required int port,
     required Duration timeout,
     int bytes = 0,
+    String path = '',
   }) => _query(
     CoreMethod.cfProbe,
     _json,
@@ -219,8 +220,57 @@ abstract class CoreHandlerInterface {
       'port': port,
       'timeout': timeout.inMilliseconds,
       'bytes': bytes,
+      if (path.isNotEmpty) 'path': path,
     },
     timeout: timeout + const Duration(seconds: 2),
+  );
+
+  Future<Map<String, dynamic>> cfSweep({
+    required bool ipv6,
+    required int concurrency,
+    required int maxSubnets,
+    String? singleIp,
+    required String sni,
+    required String host,
+    required int port,
+    required List<String> preferredCnames,
+    required List<String> customCidrs,
+    required List<String> preferredRegions,
+    required List<String> excludeIps,
+    required bool enableDownload,
+    bool? enableH3Probe,
+    required String downloadHost,
+    required String downloadPath,
+    required int downloadMaxBytes,
+    required double minMbps,
+    required int targetPerRegion,
+    required bool earlyExitOnCname,
+  }) => _query(
+    CoreMethod.cfSweep,
+    _json,
+    arguments: {
+      'ipv6': ipv6,
+      'concurrency': concurrency,
+      'maxSubnets': maxSubnets,
+      if (singleIp != null && singleIp.trim().isNotEmpty)
+        'singleIp': singleIp.trim(),
+      'sni': sni,
+      'host': host,
+      'port': port,
+      'preferredCnames': preferredCnames,
+      'customCidrs': customCidrs,
+      'preferredRegions': preferredRegions,
+      'excludeIps': excludeIps,
+      'enableDownload': enableDownload,
+      'enableH3Probe': ?enableH3Probe,
+      'downloadHost': downloadHost,
+      'downloadPath': downloadPath,
+      'downloadMaxBytes': downloadMaxBytes,
+      'minMbps': minMbps,
+      'targetPerRegion': targetPerRegion,
+      'earlyExitOnCname': earlyExitOnCname,
+    },
+    timeout: const Duration(seconds: 55),
   );
 
   Future<({bool accepted, bool previousHealthy})> checkCfCandidate({

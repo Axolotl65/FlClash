@@ -1,6 +1,179 @@
 import 'dart:io';
 
+import 'cf_settings.dart';
+
 const cfOverridesKey = 'cf-proxy-server-overrides';
+
+String cfNodeIdOfPlan(String plan) {
+  final idx = plan.indexOf('/');
+  return (idx > 0 ? plan.substring(0, idx) : plan).trim();
+}
+
+String cfHostDisplayName(String proxyName) {
+  final idx = proxyName.indexOf(' · ');
+  if (idx > 0) return proxyName.substring(0, idx).trim();
+  final dash = proxyName.indexOf(' - ');
+  if (dash > 0) return proxyName.substring(0, dash).trim();
+  return proxyName.trim();
+}
+
+typedef CfHostGroup = ({
+  String nodeId,
+  String displayName,
+  List<CfPlan> plans,
+});
+
+List<CfHostGroup> cfHostGroupsFromPlans(Iterable<CfPlan> plans) {
+  final byNode = <String, List<CfPlan>>{};
+  final labels = <String, String>{};
+  for (final plan in plans) {
+    final nid = cfNodeIdOfPlan(plan.plan);
+    if (nid.isEmpty) continue;
+    byNode.putIfAbsent(nid, () => []).add(plan);
+    labels.putIfAbsent(nid, () => cfHostDisplayName(plan.name));
+  }
+  return [
+    for (final entry in byNode.entries)
+      (
+        nodeId: entry.key,
+        displayName: labels[entry.key] ?? entry.key,
+        plans: List<CfPlan>.unmodifiable(entry.value),
+      ),
+  ];
+}
+
+void applyNodeIpVersionOverridesToRawConfig({
+  required Map rawConfig,
+  required bool ipv6MasterEnabled,
+  required Map<String, String> nodeIpVersionOverrides,
+  Map<String, String> nodeDisplayNames = const {},
+}) {
+  if (!ipv6MasterEnabled) {
+    rawConfig['ipv6'] = false;
+    final dns = rawConfig['dns'];
+    if (dns is Map) {
+      final dnsCopy = Map<String, dynamic>.from(dns);
+      dnsCopy['ipv6'] = false;
+      rawConfig['dns'] = dnsCopy;
+    }
+  }
+  final proxies = rawConfig['proxies'];
+  if (proxies is! List) return;
+  if (ipv6MasterEnabled && nodeIpVersionOverrides.isEmpty) return;
+
+  final nameToNodeId = <String, String>{
+    for (final entry in nodeDisplayNames.entries)
+      entry.value.trim(): entry.key.trim(),
+  };
+
+  final updated = List<dynamic>.of(proxies);
+  var changed = false;
+  for (final (index, proxy) in proxies.indexed) {
+    if (proxy is! Map) continue;
+    String? nextVersion;
+    if (!ipv6MasterEnabled) {
+      nextVersion = 'ipv4-only';
+    } else {
+      String? nodeId;
+      final meta = proxy['x-horizon-cf'];
+      if (meta is Map && meta['plan'] is String) {
+        nodeId = cfNodeIdOfPlan(meta['plan'] as String);
+      }
+      if ((nodeId == null || !nodeIpVersionOverrides.containsKey(nodeId)) &&
+          proxy['name'] is String) {
+        final hostLabel = cfHostDisplayName(proxy['name'] as String);
+        final mapped = nameToNodeId[hostLabel];
+        if (mapped != null && nodeIpVersionOverrides.containsKey(mapped)) {
+          nodeId = mapped;
+        }
+      }
+      if (nodeId != null) {
+        nextVersion = nodeIpVersionOverrides[nodeId];
+      }
+    }
+    if (nextVersion != null && proxy['ip-version'] != nextVersion) {
+      final copy = Map<String, dynamic>.from(proxy);
+      copy['ip-version'] = nextVersion;
+      updated[index] = copy;
+      changed = true;
+    }
+  }
+  if (changed) {
+    rawConfig['proxies'] = updated;
+  }
+}
+
+String? _pickProfileIp({
+  required String? ipv4,
+  required String? ipv6,
+  required bool ipv6MasterEnabled,
+  required String? effectiveIpVersion,
+}) {
+  final v4 = (ipv4 != null && InternetAddress.tryParse(ipv4) != null)
+      ? ipv4
+      : null;
+  final v6 = (ipv6 != null && InternetAddress.tryParse(ipv6) != null)
+      ? ipv6
+      : null;
+  if (!ipv6MasterEnabled || effectiveIpVersion == 'ipv4-only') {
+    return v4;
+  }
+  if (effectiveIpVersion == 'ipv6-only') {
+    return v6;
+  }
+  if (effectiveIpVersion == 'ipv6-prefer') {
+    return v6 ?? v4;
+  }
+  return v4 ?? v6;
+}
+
+({bool skipDomain, String? ip}) resolveCfOverrideForNode({
+  required CfOptimizerSettings settings,
+  required String nodeId,
+  required bool ipv6MasterEnabled,
+  required String? effectiveIpVersion,
+}) {
+  final ov = settings.nodeOverrides[nodeId];
+  if (ov != null) {
+    switch (ov.mode) {
+      case CfNodeOverrideMode.domain:
+        return (skipDomain: true, ip: null);
+      case CfNodeOverrideMode.fixed:
+        return (
+          skipDomain: false,
+          ip: _pickProfileIp(
+            ipv4: ov.fixedIpv4,
+            ipv6: ov.fixedIpv6,
+            ipv6MasterEnabled: ipv6MasterEnabled,
+            effectiveIpVersion: effectiveIpVersion,
+          ),
+        );
+      case CfNodeOverrideMode.profile:
+        final prof = settings.profileById(ov.profileId) ?? settings.activeProfile;
+        return (
+          skipDomain: false,
+          ip: _pickProfileIp(
+            ipv4: prof.pinnedIpv4,
+            ipv6: prof.pinnedIpv6,
+            ipv6MasterEnabled: ipv6MasterEnabled,
+            effectiveIpVersion: effectiveIpVersion,
+          ),
+        );
+      case CfNodeOverrideMode.followDefault:
+        break;
+    }
+  }
+  final active = settings.activeProfile;
+  return (
+    skipDomain: false,
+    ip: _pickProfileIp(
+      ipv4: active.pinnedIpv4,
+      ipv6: active.pinnedIpv6,
+      ipv6MasterEnabled: ipv6MasterEnabled,
+      effectiveIpVersion: effectiveIpVersion,
+    ),
+  );
+}
 
 enum CfMode { auto, fixed, domain }
 
@@ -197,57 +370,100 @@ void applyCloudflareServerOverridesToRawConfig({
   required Iterable<CfPreference> preferences,
   required int profileId,
   required String effectiveCfMode,
+  CfOptimizerSettings? cfSettings,
+  bool ipv6MasterEnabled = true,
 }) {
   rawConfig.remove(cfOverridesKey);
   if (effectiveCfMode != 'opt_in' && effectiveCfMode != 'force_global') return;
-  final choices = {
+  final legacyChoices = {
     for (final choice in preferences)
       if (choice.profileId == profileId &&
           choice.mode != CfMode.domain &&
           (choice.upload != null || choice.download != null))
         choice.plan: choice,
   };
-  if (choices.isEmpty) return;
+  final hasProfileSystem =
+      cfSettings != null && cfSettings.hasAnyProfileSelection;
+  if (legacyChoices.isEmpty && !hasProfileSystem) return;
   final proxies = rawConfig['proxies'];
   if (proxies is! List) {
-    rawConfig[cfOverridesKey] = [
-      for (final choice in choices.values)
-        {
-          'plan': choice.plan,
-          'revision': choice.revision,
-          'upload': ?choice.upload,
-          'download': ?choice.download,
-        },
-    ];
+    if (legacyChoices.isNotEmpty) {
+      rawConfig[cfOverridesKey] = [
+        for (final choice in legacyChoices.values)
+          {
+            'plan': choice.plan,
+            'revision': choice.revision,
+            'upload': ?choice.upload,
+            'download': ?choice.download,
+          },
+      ];
+    }
     return;
   }
   final plans = cfPlans(proxies);
   final updated = List<dynamic>.of(proxies);
+  var anyUpdated = false;
   for (final (index, proxy) in proxies.indexed) {
     if (proxy is! Map) continue;
     final target = plans[proxy['name']];
     if (target == null) continue;
-    final choice = choices[target.plan];
-    if (choice == null ||
-        target.revision != choice.revision ||
-        (target.upload == null) != (choice.upload == null) ||
-        (target.download == null) != (choice.download == null) ||
-        (!target.split && choice.upload != choice.download)) {
-      continue;
+
+    String? uploadIp;
+    String? downloadIp;
+    bool handledByProfile = false;
+
+    if (hasProfileSystem) {
+      final nodeId = cfNodeIdOfPlan(target.plan);
+      final effectiveIpVer = proxy['ip-version'] as String?;
+      final resolved = resolveCfOverrideForNode(
+        settings: cfSettings,
+        nodeId: nodeId,
+        ipv6MasterEnabled: ipv6MasterEnabled,
+        effectiveIpVersion: effectiveIpVer,
+      );
+      if (resolved.skipDomain) {
+        handledByProfile = true;
+      } else if (resolved.ip != null) {
+        handledByProfile = true;
+        if (target.upload != null) uploadIp = resolved.ip;
+        if (target.download != null) downloadIp = resolved.ip;
+      }
     }
+
+    if (!handledByProfile) {
+      final choice = legacyChoices[target.plan];
+      if (choice == null ||
+          target.revision != choice.revision ||
+          (target.upload == null) != (choice.upload == null) ||
+          (target.download == null) != (choice.download == null) ||
+          (!target.split && choice.upload != choice.download)) {
+        continue;
+      }
+      uploadIp = choice.upload;
+      downloadIp = choice.download;
+      if (!ipv6MasterEnabled) {
+        if (uploadIp != null && uploadIp.contains(':')) uploadIp = null;
+        if (downloadIp != null && downloadIp.contains(':')) downloadIp = null;
+      }
+    }
+
+    if (uploadIp == null && downloadIp == null) continue;
     final copy = Map<String, dynamic>.from(proxy);
-    if (choice.upload != null) copy['server'] = choice.upload;
-    if (target.split && choice.download != null) {
+    if (uploadIp != null) copy['server'] = uploadIp;
+    if (target.split && downloadIp != null) {
       final opts = Map<String, dynamic>.from(proxy['xhttp-opts'] as Map);
       opts['download-settings'] = {
         ...opts['download-settings'] as Map,
-        'server': choice.download,
+        'server': downloadIp,
       };
       copy['xhttp-opts'] = opts;
     }
     updated[index] = copy;
+    anyUpdated = true;
   }
-  rawConfig['proxies'] = updated;
+  if (anyUpdated) {
+    rawConfig['proxies'] = updated;
+  }
 }
 
 enum CfApplyResult {
@@ -269,6 +485,7 @@ Future<CfApplyResult> commitCfChoice({
   required CfPreference next,
   required bool Function(CfPreference?) current,
   required void Function(CfPreference) save,
+  Future<bool> Function()? confirmPlan,
   required Future<bool> Function(CfPreference) running,
   required Future<bool?> Function(CfPreference) apply,
   required Future<bool?> Function() verify,
@@ -291,6 +508,9 @@ Future<CfApplyResult> commitCfChoice({
       restorePreviousAuto = await running(previous);
       if (!current(previous)) return CfApplyResult.stale;
     }
+  }
+  if (confirmPlan != null && (!await confirmPlan() || !current(previous))) {
+    return CfApplyResult.stale;
   }
   if (previous != next) save(next);
   if (alreadyApplied) return CfApplyResult.unchanged;
@@ -317,6 +537,9 @@ Future<CfApplyResult> commitCfChoice({
           upload: null,
           download: null,
         );
+  if (confirmPlan != null && (!await confirmPlan() || !current(next))) {
+    return CfApplyResult.stale;
+  }
   save(fallback);
   final restored = await apply(fallback);
   if (!current(fallback)) return CfApplyResult.stale;

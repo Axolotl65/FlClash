@@ -36,6 +36,7 @@ const (
 	proxyListMethod       CoreMethod = "proxy.list"
 	proxySelectMethod     CoreMethod = "proxy.select"
 	cfProbeMethod         CoreMethod = "probe.cfPhysical"
+	cfSweepMethod         CoreMethod = "probe.cfSweep"
 	cfQualityMethod       CoreMethod = "cf.quality"
 	cfCandidateMethod     CoreMethod = "probe.cfCandidate"
 	proxyDefinitionMethod CoreMethod = "proxy.definition"

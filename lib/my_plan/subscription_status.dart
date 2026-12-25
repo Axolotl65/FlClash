@@ -86,22 +86,21 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
       _ => null,
     };
     final protocol = tree?.effectiveDefaultProtocol;
-    final detail = [
-      if (route != null && route.isNotEmpty)
-        zh ? '当前线路 $route' : 'Route $route',
-      if (advanced && source != null)
-        [
-          source,
-          if (protocol != null && protocol.isNotEmpty)
-            '${zh ? '云端默认' : 'Cloud default'} ${formatMyPlanProtocolLabel(protocol)}',
-        ].join(' / '),
-      if (advanced && version.isNotEmpty)
-        '${zh ? '订阅生成并下载' : 'Generated and downloaded'} ${version.substring(0, 10)}',
+    final metaParts = <String>[
+      if (advanced && source != null) source,
+      if (advanced && protocol != null && protocol.isNotEmpty)
+        formatMyPlanProtocolLabel(protocol),
+      if (advanced && version.isNotEmpty) '#${version.substring(0, 8)}',
       if (advanced &&
           version.isNotEmpty &&
           !active &&
           baseline!.appliedVersion.length == 64)
-        '${zh ? '上次应用' : 'Last applied'} ${baseline.appliedVersion.substring(0, 10)}',
+        '${zh ? '上次' : 'Prev'} #${baseline.appliedVersion.substring(0, 8)}',
+    ];
+    final detail = [
+      if (route != null && route.isNotEmpty)
+        zh ? '当前线路 $route' : 'Route $route',
+      if (metaParts.isNotEmpty) metaParts.join(' · '),
     ];
     return DecorationListItem(
       key: const ValueKey('my_plan_subscription_status'),

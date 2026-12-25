@@ -215,14 +215,49 @@ func (p cfNetworkPath) lookup(ctx context.Context, host string) ([]netip.Addr, e
 }
 
 type cfProbeParams struct {
-	IP, SNI, Host        string
+	IP, SNI, Host, Path  string
 	Port, Timeout, Bytes int
 }
 type cfProbeMetrics struct {
-	TCP      int64 `json:"tcp"`
-	HTTPS    int64 `json:"https"`
-	Bytes    int64 `json:"bytes"`
-	Transfer int64 `json:"transfer"`
+	TCP      int64  `json:"tcp"`
+	HTTPS    int64  `json:"https"`
+	Bytes    int64  `json:"bytes"`
+	Transfer int64  `json:"transfer"`
+	Colo     string `json:"colo,omitempty"`
+}
+
+func parseCfRayColo(cfRay string) string {
+	idx := strings.LastIndexByte(strings.TrimSpace(cfRay), '-')
+	if idx < 0 || idx+1 >= len(cfRay) {
+		return ""
+	}
+	colo := strings.ToUpper(strings.TrimSpace(cfRay[idx+1:]))
+	if len(colo) < 3 || len(colo) > 5 {
+		return ""
+	}
+	for i := 0; i < len(colo); i++ {
+		if colo[i] < 'A' || colo[i] > 'Z' {
+			return ""
+		}
+	}
+	return colo
+}
+
+func buildCfProbePath(rawPath string, bytes int) (string, string) {
+	if bytes <= 0 {
+		return "/cdn-cgi/trace", ""
+	}
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "/__down", fmt.Sprintf("bytes=%d", bytes)
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	if pathPart, rawQuery, found := strings.Cut(trimmed, "?"); found {
+		return pathPart, rawQuery
+	}
+	return trimmed, ""
 }
 
 func handleCfProbe(p cfProbeParams) (cfProbeMetrics, error) {
@@ -243,11 +278,8 @@ func handleCfProbe(p cfProbeParams) (cfProbeMetrics, error) {
 	transport := http.Transport{DisableKeepAlives: true, DisableCompression: true, TLSClientConfig: &tls.Config{ServerName: p.SNI},
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}
 	defer transport.CloseIdleConnections()
-	u := url.URL{Scheme: "https", Host: net.JoinHostPort(p.SNI, strconv.Itoa(p.Port)), Path: "/cdn-cgi/trace"}
-	if p.Bytes > 0 {
-		u.Path = "/__down"
-		u.RawQuery = fmt.Sprintf("bytes=%d", p.Bytes)
-	}
+	probePath, probeQuery := buildCfProbePath(p.Path, p.Bytes)
+	u := url.URL{Scheme: "https", Host: net.JoinHostPort(p.SNI, strconv.Itoa(p.Port)), Path: probePath, RawQuery: probeQuery}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return result, err
@@ -262,6 +294,7 @@ func handleCfProbe(p cfProbeParams) (cfProbeMetrics, error) {
 	}
 	defer res.Body.Close()
 	result.HTTPS = time.Since(start).Milliseconds()
+	result.Colo = parseCfRayColo(res.Header.Get("CF-Ray"))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return result, fmt.Errorf("HTTP %d", res.StatusCode)
 	}

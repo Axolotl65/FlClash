@@ -35,6 +35,27 @@ resolver #2
 	}
 }
 
+func TestCfProbeRayColoAndPath(t *testing.T) {
+	if got := parseCfRayColo("8f9a1b2c3d4e5f6a-HKG"); got != "HKG" {
+		t.Fatalf("parseCfRayColo = %q, want HKG", got)
+	}
+	if got := parseCfRayColo("8f9a1b2c3d4e5f6a-nrt"); got != "NRT" {
+		t.Fatalf("parseCfRayColo lowercase = %q, want NRT", got)
+	}
+	if got := parseCfRayColo("invalid-123"); got != "" {
+		t.Fatalf("parseCfRayColo invalid = %q, want empty", got)
+	}
+	if p, q := buildCfProbePath("", 0); p != "/cdn-cgi/trace" || q != "" {
+		t.Fatalf("trace path = (%q, %q)", p, q)
+	}
+	if p, q := buildCfProbePath("", 524288); p != "/__down" || q != "bytes=524288" {
+		t.Fatalf("default download path = (%q, %q)", p, q)
+	}
+	if p, q := buildCfProbePath("files/test.bin?v=1", 524288); p != "/files/test.bin" || q != "v=1" {
+		t.Fatalf("custom download path = (%q, %q)", p, q)
+	}
+}
+
 // Opt in with the path to a locally cached subscription. Never log its nodes,
 // host names, addresses, credentials, file name or raw transport errors.
 func TestCfPhysicalRouteLive(t *testing.T) {

@@ -14,7 +14,7 @@ String formatMyPlanSceneLabel(String sceneKey) {
     'Google' => 'Google',
     'GitHub' => 'GitHub',
     'Academic' => '学术资源',
-    'CDN' => 'CDN 资源',
+    'CDN' => 'CDN / 下载',
     'Telegram' => 'Telegram',
     'Social' => '社交平台',
     'Media' => '流媒体',
@@ -26,7 +26,7 @@ String formatMyPlanSceneLabel(String sceneKey) {
 String formatMyPlanSceneActionLabel(String action) {
   return switch (action) {
     'inherit' => '跟随默认',
-    'direct' => '直连',
+    'direct' => '系统直连',
     'reject' => '拒绝',
     'custom' => '指定节点配置',
     _ => action,
@@ -56,9 +56,9 @@ String formatMyPlanXhttpModeLabel(String mode, {bool isZh = true}) {
 
 String formatMyPlanExitModeLabel(String exitMode) {
   return switch (exitMode) {
-    'direct' => '直连出海',
+    'direct' => '使用入口节点出口',
     'warp' => 'CF WARP',
-    'egress' => '落地中继',
+    'egress' => '其他出口节点',
     _ => exitMode,
   };
 }
@@ -357,7 +357,7 @@ class MyPlanRoutingStrings {
   String globalAiRouteLabel(String route, String Function(String) nodeNameOf) {
     return switch (route) {
       'follow_proxy' => isZh ? '默认代理' : 'Default Proxy',
-      'direct' => isZh ? '直连' : 'Direct',
+      'direct' => isZh ? '系统直连' : 'Direct',
       'reject' => isZh ? '拦截' : 'Reject',
       _ when route.startsWith('node:') => nodeNameOf(route.substring(5)),
       _ => route,
@@ -560,16 +560,23 @@ class MyPlanRoutingStrings {
 
   String get entryNodeSectionTitle => isZh ? '入口节点' : 'Entry Node';
 
-  String get exitModeSectionTitle => isZh ? '出口方式' : 'Exit Mode';
+  String get exitModeSectionTitle => isZh ? '出口节点' : 'Exit Node';
 
-  String get primaryExitNodeTitle => isZh ? '落地节点' : 'Exit Node';
+  String get primaryExitNodeTitle => isZh ? '主出口节点' : 'Primary Exit';
+
+  String get unavailableEntryHint => isZh
+      ? '原入口已不可用，请重新选择入口'
+      : 'The previous entry is unavailable. Choose another entry.';
 
   String get unavailableExitHint => isZh
-      ? '原落地已不可用，请重新选择出口'
+      ? '原出口节点已不可用，请重新选择'
       : 'The previous exit is unavailable. Choose another exit.';
 
+  String get unavailableBackupHint =>
+      isZh ? '备用出口已不可用，请移除' : 'Remove the unavailable backup exit.';
+
   String get noEgressNodesHint =>
-      isZh ? '暂无可用落地机' : 'No egress-capable nodes available';
+      isZh ? '暂无可用出口节点' : 'No egress-capable nodes available';
 
   String get noNodesHint => isZh ? '暂无可用节点' : 'No nodes available';
 
@@ -610,14 +617,14 @@ class MyPlanRoutingStrings {
   }
 
   String get egressFallbackToggleTitle =>
-      isZh ? '允许出口故障转移 (Fallback)' : 'Allow Egress Fallback';
+      isZh ? '启用备用出口' : 'Allow Egress Fallback';
 
   String get egressFallbackToggleSubtitle => isZh
-      ? '主落地不可用时自动按备选落地顺序切换'
+      ? '主出口不可用时按顺序切换至备用出口'
       : 'Automatically switch to backup exits when primary egress is unavailable';
 
   String get egressFallbackLockedSubtitle => isZh
-      ? '已锁定单一出口，主落地不可用时不切换至其他落地'
+      ? '主出口不可用时停止连接'
       : 'Locked to primary exit without failing over to backup exits';
 
   String get failClosedBadge => 'Fail-Closed';
@@ -627,16 +634,16 @@ class MyPlanRoutingStrings {
       : 'Claude (Anthropic) disables fallback by default to prevent multi-IP switching';
 
   String get backupExitNodesTitle =>
-      isZh ? '备选落地顺序' : 'Ordered Backup Exits';
+      isZh ? '备用出口顺序' : 'Ordered Backup Exits';
 
   String get backupExitNodesEmptyHint => isZh
-      ? '未指定备选落地时，将自动按账号可用落地节点顺序兜底'
+      ? '未指定时，按账号可用出口节点顺序切换'
       : 'If empty, automatically falls back across available egress nodes in order';
 
-  String get addBackupExitTitle => isZh ? '添加备选落地' : 'Add Backup Exit';
+  String get addBackupExitTitle => isZh ? '添加备用出口' : 'Add Backup Exit';
 
   String get noMoreBackupExitsHint =>
-      isZh ? '暂无更多可添加的备选落地节点' : 'No additional backup exit nodes available';
+      isZh ? '暂无更多可添加的备用出口节点' : 'No additional backup exit nodes available';
 
   String get chainEditorSheetTitleFallback =>
       isZh ? '分流配置' : 'Routing Configuration';
@@ -668,7 +675,7 @@ class MyPlanRoutingStrings {
   String get outboundProfileNameTitle => isZh ? '配置名称' : 'Config Name';
 
   String get outboundProfileNameHint =>
-      isZh ? '例如 HK XHTTP 直连 / JP + PH 落地' : 'e.g. HK XHTTP Direct / JP -> PH';
+      isZh ? '例如 东京 → 新加坡' : 'e.g. Tokyo → Singapore';
 
   String get setAsDefaultOutboundTitle =>
       isZh ? '设为默认主出站' : 'Set as Default Outbound';
@@ -681,7 +688,7 @@ class MyPlanRoutingStrings {
 
   String get externalEntrySectionTitle => isZh ? '外部入口节点' : 'External Entry';
 
-  String get externalExitSectionTitle => isZh ? '外部落地节点' : 'External Exit';
+  String get externalExitSectionTitle => isZh ? '外部出口节点' : 'External Exit';
 
   String get manageExternalNodesButton =>
       isZh ? '管理外部节点' : 'External Nodes';
@@ -698,11 +705,11 @@ class MyPlanRoutingStrings {
       isZh ? '删除外部节点' : 'Delete External Node';
 
   String get noExternalNodesHint => isZh
-      ? '暂无外部自定义节点，可先添加后再选作入口或落地'
+      ? '暂无外部自定义节点，可先添加后再选作入口或出口'
       : 'No external custom nodes yet';
 
   String get externalEntryExitHint => isZh
-      ? '外部节点作为入口时支持直连出海或落地中继'
+      ? '可使用入口节点出口或选择其他出口节点'
       : 'External entry nodes support direct exit or egress relay';
 
   String get externalEntryUnsupportedExitHint => isZh
@@ -714,7 +721,7 @@ class MyPlanRoutingStrings {
       : 'Selected node does not support WARP exit';
 
   String get externalHttpExitBlockedHint => isZh
-      ? 'HTTP 外部入口无法承载 UDP/QUIC 协议，不可选择 Hysteria2 / TUIC / WireGuard / SS / SOCKS5 或托管落地中继'
+      ? 'HTTP 外部入口无法承载 UDP/QUIC 协议，不可选择 Hysteria2 / TUIC / WireGuard / SS / SOCKS5 或托管出口节点'
       : 'HTTP external entry cannot chain into UDP/QUIC or managed egress exits';
 
   String get selectOutboundProfileTitle =>
@@ -747,10 +754,10 @@ class MyPlanRoutingStrings {
 
   String get externalNodePortLabel => isZh ? '端口' : 'Port';
 
-  String get canActAsEgressTitle => isZh ? '可作为落地出口' : 'Allow as Egress Exit';
+  String get canActAsEgressTitle => isZh ? '可作为出口节点' : 'Allow as Egress Exit';
 
   String get canActAsEgressSubtitle => isZh
-      ? '开启后可作为线路出站配置中的落地节点或备选落地'
+      ? '开启后可作为线路出站配置中的主出口或备用出口'
       : 'Allow selecting this external node as an egress or backup exit';
 
   String get externalCredentialsSectionTitle =>
@@ -778,7 +785,7 @@ class MyPlanRoutingStrings {
       isZh ? '还没有外部自定义节点' : 'No External Nodes Yet';
 
   String get externalEmptySubtitle => isZh
-      ? '支持添加 VLESS、VMess、Trojan、SS、Hysteria2、TUIC、WireGuard、SOCKS5、HTTP 并自由组合入口或落地'
+      ? '支持添加 VLESS、VMess、Trojan、SS、Hysteria2、TUIC、WireGuard、SOCKS5、HTTP 并自由组合入口或出口'
       : 'Add custom nodes across 9 protocols to use as entry or egress';
 
   String get cloudRuleSetsSectionTitle =>

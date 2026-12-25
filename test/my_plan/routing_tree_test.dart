@@ -58,7 +58,7 @@ void main() {
 
   test('MyPlanRoutingTree serializes all 15 scenes, ignores legacy Apple/Microsoft, and parses optional admin_baseline', () {
     expect(myPlanRoutingTreeSceneKeys, hasLength(15));
-    expect(myPlanNormalHiddenSceneKeys, hasLength(12));
+    expect(myPlanNormalHiddenSceneKeys, hasLength(11));
     expect(myPlanRoutingTreeSceneKeys, [
       'AdBlock',
       'CN-Direct',
@@ -536,6 +536,7 @@ void main() {
       expect(find.text('广告拦截'), findsOneWidget);
       expect(find.text('YouTube'), findsOneWidget);
       expect(find.text('流媒体'), findsOneWidget);
+      expect(find.text('CDN / 下载'), findsOneWidget);
       expect(find.byKey(const Key('narrow_admin_managed_summary')), findsOneWidget);
       expect(find.byKey(const Key('narrow_scene_GitHub')), findsNothing);
 
@@ -678,7 +679,7 @@ void main() {
         'JP -> PH 落地',
       );
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
-      await tapVisible(tester, find.text('落地中继').last);
+      await tapVisible(tester, find.text('其他出口节点').last);
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_managed_egress_ph')));
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
 
@@ -814,7 +815,7 @@ void main() {
       expect(find.byKey(const Key('outbound_sheet_managed_entry_egress_ph')), findsNothing);
       expect(find.byKey(const Key('outbound_sheet_managed_entry_edge_us')), findsOneWidget);
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
-      await tapVisible(tester, find.text('落地中继').last);
+      await tapVisible(tester, find.text('其他出口节点').last);
       expect(find.byKey(const Key('outbound_sheet_exit_managed_edge_us')), findsNothing);
       expect(find.byKey(const Key('outbound_sheet_exit_managed_egress_ph')), findsOneWidget);
 
@@ -827,7 +828,7 @@ void main() {
 
       // Non-HTTP external entry shows clean direct/egress hint without mentioning WARP.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_external_entry_ext_trojan')));
-      expect(find.text('外部节点作为入口时支持直连出海或落地中继'), findsOneWidget);
+      expect(find.text('可使用入口节点出口或选择其他出口节点'), findsOneWidget);
       expect(find.textContaining('WARP'), findsNothing);
 
       // HTTP external entry shows exit restriction hint and blocks managed & UDP/QUIC exits.
@@ -835,7 +836,7 @@ void main() {
       expect(find.textContaining('HTTP 外部入口无法承载 UDP/QUIC'), findsOneWidget);
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
       expect(find.text('CF WARP'), findsNothing);
-      await tapVisible(tester, find.text('落地中继').last);
+      await tapVisible(tester, find.text('其他出口节点').last);
 
       expect(find.byKey(const Key('outbound_sheet_exit_managed_egress_ph')), findsNothing);
       expect(find.byKey(const Key('outbound_sheet_exit_external_ext_hy2')), findsNothing);
@@ -2314,7 +2315,7 @@ void main() {
 
       final footerFinder = find.widgetWithText(
         ListFooter,
-        '外部节点作为入口时支持直连出海或落地中继',
+        '可使用入口节点出口或选择其他出口节点',
       );
       expect(footerFinder, findsOneWidget);
       expect(find.textContaining('WARP'), findsNothing);
@@ -2573,7 +2574,7 @@ void main() {
       // Default selected managed node is edge_no_warp (supportsWarp: false) -> CF WARP NOT offered.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
       expect(find.text('CF WARP'), findsNothing);
-      await tapVisible(tester, find.text('直连出海').last);
+      await tapVisible(tester, find.text('使用入口节点出口').last);
 
       // Switch to edge_with_warp (supportsWarp: true via nodeOptions) -> CF WARP IS offered & selectable.
       await tapVisible(
@@ -2585,21 +2586,19 @@ void main() {
       await tapVisible(tester, find.text('CF WARP').last);
       expect(find.text('CF WARP'), findsOneWidget);
 
-      // Switching back to non-WARP managed node resets exit mode to direct ('直连出海') and removes CF WARP.
+      // Switching back to non-WARP managed node resets exit mode to direct ('使用入口节点出口') and removes CF WARP.
       await tapVisible(
         tester,
         find.byKey(const Key('outbound_sheet_managed_entry_edge_no_warp')),
       );
-      expect(find.text('直连出海'), findsOneWidget);
+      expect(find.text('使用入口节点出口'), findsOneWidget);
       expect(find.text('CF WARP'), findsNothing);
 
       // Switch to external entry -> neither CF WARP nor any WARP hint text is shown.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_entry_kind')));
       await tapVisible(tester, find.text('外部节点').last);
       expect(find.textContaining('WARP'), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
-      expect(find.text('CF WARP'), findsNothing);
-      await tapVisible(tester, find.text('直连出海').last);
+      expect(find.byKey(const Key('outbound_sheet_exit_mode')), findsNothing);
 
       // Switch back to edge_with_warp, select CF WARP, and save cleanly.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_entry_kind')));

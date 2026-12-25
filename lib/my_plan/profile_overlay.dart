@@ -20,6 +20,7 @@ class MyPlanProfileOverlay {
   final List<ProfileProxyMeta> proxyMeta;
   final String cfPolicyMode;
   final int? profileId;
+  final bool ipv6MasterEnabled;
 
   const MyPlanProfileOverlay({
     this.ports = const MyPlanPortSettings(),
@@ -27,6 +28,7 @@ class MyPlanProfileOverlay {
     this.proxyMeta = const [],
     this.cfPolicyMode = 'opt_in',
     this.profileId,
+    this.ipv6MasterEnabled = true,
   });
 
   @override
@@ -36,7 +38,8 @@ class MyPlanProfileOverlay {
         _stringListEq.equals(other.antiLoopRules, antiLoopRules) &&
         _proxyMetaListEq.equals(other.proxyMeta, proxyMeta) &&
         other.cfPolicyMode == cfPolicyMode &&
-        other.profileId == profileId;
+        other.profileId == profileId &&
+        other.ipv6MasterEnabled == ipv6MasterEnabled;
   }
 
   @override
@@ -46,6 +49,7 @@ class MyPlanProfileOverlay {
     _proxyMetaListEq.hash(proxyMeta),
     cfPolicyMode,
     profileId,
+    ipv6MasterEnabled,
   );
 }
 
@@ -54,18 +58,20 @@ class MyPlanSetupContext {
   final MyPlanPortSettings ports;
   final String cfPolicyMode;
   final int? profileId;
+  final bool ipv6MasterEnabled;
 
   const MyPlanSetupContext({
     this.ports = const MyPlanPortSettings(),
     this.cfPolicyMode = 'off',
     this.profileId,
+    this.ipv6MasterEnabled = true,
   });
 
   MyPlanProfileOverlay? toOverlay({
     List<String> antiLoopRules = const [],
     List<ProfileProxyMeta> proxyMeta = const [],
   }) {
-    if (!ports.hasAnyActiveOverlay) {
+    if (!ports.hasAnyActiveOverlay && ipv6MasterEnabled) {
       return null;
     }
     return MyPlanProfileOverlay(
@@ -74,6 +80,7 @@ class MyPlanSetupContext {
       proxyMeta: proxyMeta,
       cfPolicyMode: cfPolicyMode,
       profileId: profileId,
+      ipv6MasterEnabled: ipv6MasterEnabled,
     );
   }
 
@@ -82,11 +89,13 @@ class MyPlanSetupContext {
     return other is MyPlanSetupContext &&
         other.ports == ports &&
         other.cfPolicyMode == cfPolicyMode &&
-        other.profileId == profileId;
+        other.profileId == profileId &&
+        other.ipv6MasterEnabled == ipv6MasterEnabled;
   }
 
   @override
-  int get hashCode => Object.hash(ports, cfPolicyMode, profileId);
+  int get hashCode =>
+      Object.hash(ports, cfPolicyMode, profileId, ipv6MasterEnabled);
 }
 
 Future<MyPlanSetupContext> readMyPlanSetupContext(
@@ -97,8 +106,14 @@ Future<MyPlanSetupContext> readMyPlanSetupContext(
     return const MyPlanSetupContext();
   }
   final ports = ref.read(myPlanPortSettingsProvider);
+  final ipv6MasterEnabled = ref.read(
+    patchClashConfigProvider.select((c) => c.ipv6),
+  );
   if (profileId == null) {
-    return MyPlanSetupContext(ports: ports);
+    return MyPlanSetupContext(
+      ports: ports,
+      ipv6MasterEnabled: ipv6MasterEnabled,
+    );
   }
   String? profileUrl;
   for (final item in ref.read(profilesProvider)) {
@@ -115,6 +130,7 @@ Future<MyPlanSetupContext> readMyPlanSetupContext(
     ports: ports,
     profileId: profileId,
     cfPolicyMode: cfMeta?.mode ?? 'off',
+    ipv6MasterEnabled: ipv6MasterEnabled,
   );
 }
 
@@ -137,18 +153,28 @@ List<String> applyMyPlanOverlayToRawConfig({
   required String? defaultExitTarget,
   required String Function(String name, String url) resolveRuleProviderPath,
 }) {
-  if (safeMode || overlay == null || !overlay.ports.hasAnyActiveOverlay) {
+  if (safeMode ||
+      overlay == null ||
+      (!overlay.ports.hasAnyActiveOverlay && overlay.ipv6MasterEnabled)) {
     return rules;
   }
   final myPlanPorts = overlay.ports;
   var nextRules = rules;
   final globalTarget = _resolveMyPlanGlobalTarget(defaultExitTarget, nextRules);
+  applyNodeIpVersionOverridesToRawConfig(
+    rawConfig: rawConfig,
+    ipv6MasterEnabled: overlay.ipv6MasterEnabled,
+    nodeIpVersionOverrides: myPlanPorts.nodeIpVersionOverrides,
+    nodeDisplayNames: myPlanPorts.localRouting.nodeDisplayNames,
+  );
   if (overlay.profileId case final id?) {
     applyCloudflareServerOverridesToRawConfig(
       rawConfig: rawConfig,
       preferences: myPlanPorts.cfPreferences,
       profileId: id,
       effectiveCfMode: overlay.cfPolicyMode,
+      cfSettings: myPlanPorts.cfOptimizerSettings,
+      ipv6MasterEnabled: overlay.ipv6MasterEnabled,
     );
   }
   final basePrefixCount = countMyPlanAntiLoopPrefixRules(nextRules);

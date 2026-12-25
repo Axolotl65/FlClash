@@ -1,6 +1,7 @@
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/proxies/list.dart';
@@ -152,9 +153,16 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
 
   @override
   Widget build(BuildContext context) {
+    final picker = widget.picker;
+    if (!picker && ref.watch(myPlanManagedActiveProvider)) {
+      return Scaffold(
+        resizeToAvoidBottomInset: false,
+        title: context.appLocalizations.proxies,
+        body: const MyPlanManagedProxiesPlaceholder(),
+      );
+    }
     final style = ref.watch(proxiesStyleSettingProvider);
     final isLoading = ref.watch(loadingProvider(LoadingTag.proxies));
-    final picker = widget.picker;
     final primaryAction = _buildPrimaryAction();
     return Scaffold(
       isLoading: isLoading,

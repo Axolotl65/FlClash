@@ -51,8 +51,8 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
   final CfPreference? previous;
   final bool advanced;
   final bool independentAuto;
-  final bool Function()? canProbe;
-  final bool Function() isCurrent;
+  final String? Function() issue;
+  final CfCandidateHistory? history;
   final List<String> customCidrs;
   final MyPlanCfProbeRunner? probeRunner;
   final MyPlanCfTwoStageProbeRunner? twoStageProbeRunner;
@@ -60,11 +60,11 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
   const MyPlanCfOptimizerSheet({
     super.key,
     required this.plan,
-    required this.isCurrent,
+    required this.issue,
     this.previous,
     this.advanced = false,
     this.independentAuto = false,
-    this.canProbe,
+    this.history,
     this.customCidrs = const [],
     this.probeRunner,
     this.twoStageProbeRunner,
@@ -87,6 +87,9 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
       widget.plan.upload != null &&
       widget.plan.download != null;
   List<MyPlanCfProbeResult> _results = const [];
+  final _completed = <(CfProbeDirection, String), MyPlanCfProbeResult>{};
+  CfProbeDirection _direction = CfProbeDirection.shared;
+  bool _interrupted = false;
   bool _ipv6 = false;
   int _sampleCount = defaultCloudflareSampleCount;
   bool _enableDownloadTest = false;
@@ -137,6 +140,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     if (!mounted) {
       return;
     }
+    if (latest != null) _completed[(_direction, latest.ip)] = latest;
     setState(() {
       _probeStage = stage;
       _progressCompleted = completed;
@@ -146,12 +150,15 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
 
   Future<void> _runProbe() async {
     if (_probing) return;
-    if (widget.canProbe?.call() == false || !widget.isCurrent()) {
-      setState(() => _probeError = '请检查网络并启用当前订阅后再测速');
+    if (widget.issue() case final message?) {
+      setState(() => _probeError = message);
       return;
     }
     setState(() {
       _probing = true;
+      _completed.clear();
+      _results = const [];
+      _interrupted = false;
       _probeStage = MyPlanCfProbeStage.latency;
       _progressCompleted = 0;
       _progressTotal = _sampleCount;
@@ -159,10 +166,14 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     });
     var results = const <MyPlanCfProbeResult>[];
     var first = true;
-    bool current() =>
-        mounted && widget.isCurrent() && (widget.canProbe?.call() ?? true);
-    Future<String?> pick(Set<CfTarget> targets, String? existing) async {
-      if (!current()) throw const FormatException('网络或订阅已变化，请重新检测');
+    bool current() => mounted && widget.issue() == null;
+    Future<String?> pick(
+      Set<CfTarget> targets,
+      String? existing,
+      CfProbeDirection direction,
+    ) async {
+      if (!current()) throw const FormatException('测速已停止');
+      _direction = direction;
       final sni = targets.first.sni;
       // The manual download allowance is shared across both directions.
       final download = first && _mode != CfMode.domain && _enableDownloadTest;
@@ -179,22 +190,30 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
       } else if (widget.probeRunner != null) {
         results = await widget.probeRunner!(sniHost: sni);
       } else {
-        final candidates = sampleCloudflareIpsFromCidrs(
-          ipv6: _ipv6,
-          count: _sampleCount,
-          customCidrs: widget.customCidrs,
-        );
         results = await runCloudflareTwoStageProbe(
-          candidates: [
-            if (existing != null) (ip: existing, cidr: '当前地址'),
-            ...candidates.where((item) => item.ip != existing),
-          ],
+          candidates: (widget.history ?? CfCandidateHistory()).sample(
+            plan: widget.plan,
+            direction: direction,
+            ipv6: _ipv6,
+            count: _sampleCount,
+            current: existing,
+            customCidrs: widget.customCidrs,
+          ),
+          bandwidthProbeFn: (ip, host, timeout, limit) {
+            if (!current()) throw const FormatException('测速已停止');
+            return defaultCloudflareBandwidthProbe(ip, host, timeout, limit);
+          },
           probeFn: cfTargetProbe(targets, current),
           sniHost: sni,
           enableDownloadTest: download,
           onStageProgress: _handleStageProgress,
         );
       }
+      for (final result in results) {
+        _completed[(direction, result.ip)] = result;
+      }
+      if (!current()) throw const FormatException('测速已停止');
+      widget.history?.remember(widget.plan, direction, _ipv6, results);
       return selectAutomaticCfIp(results, current: existing);
     }
 
@@ -206,7 +225,6 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         pick: pick,
       );
       if (!mounted) return;
-      if (!current()) throw const FormatException('网络或订阅已变化，请重新检测');
       if (_mode == CfMode.auto && pair != null) {
         Navigator.of(context).pop<MyPlanCfSelectionResult>((
           mode: CfMode.auto,
@@ -221,10 +239,12 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         _probing = false;
         _probeStage = null;
       });
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _probeError = error.toString();
+        _interrupted = true;
+        _probeError = widget.issue() ?? '测速中断，请检查网络后重试';
+        _results = _completed.values.toList();
         _probing = false;
         _probeStage = null;
       });
@@ -262,7 +282,12 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
   }
 
   void _selectResult(MyPlanCfProbeResult item) {
-    if (!item.reachable) {
+    if (!item.reachable || _interrupted) return;
+    if (widget.issue() case final message?) {
+      setState(() {
+        _probeError = message;
+        _interrupted = true;
+      });
       return;
     }
     Navigator.of(context).pop<MyPlanCfSelectionResult>((
@@ -373,7 +398,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                   footer: _enableDownloadTest
                       ? '仅测前三名，下载响应体合计最多 3 MiB。'
                       : _mode == CfMode.auto
-                      ? '首次自动测速后，仅在连接变差时重测，间隔至少 24 小时。手动测速不受冷却限制。'
+                      ? '持续连接不佳时按全局间隔自动复测（默认 1 小时）。手动测速不限。'
                       : '选中结果后固定地址。',
                   items: [
                     if (_mode == CfMode.auto &&
@@ -389,12 +414,17 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                       ),
                     ListItem<int>.options(
                       key: const Key('cf_sample_count_selector'),
-                      title: const Text('采样数量'),
+                      title: const Text('测速范围'),
                       value: _sampleCount,
                       options: _probing
                           ? [_sampleCount]
                           : cloudflareSampleCountOptions,
-                      textBuilder: (val) => '$val 个',
+                      textBuilder: (val) => switch (val) {
+                        24 => '快速（24 个）',
+                        48 => '标准（48 个）',
+                        96 => '深度（96 个）',
+                        _ => '$val 个',
+                      },
                       onChanged: (val) {
                         if (_probing) {
                           return;
@@ -457,15 +487,18 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
               if (_results.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 generateSection(
-                  title: _mode == CfMode.fixed && !_independent
+                  title: _interrupted
+                      ? '已完成 ${_results.length} 个，仅供参考'
+                      : _mode == CfMode.fixed && !_independent
                       ? '点击固定地址'
                       : '测速结果',
                   items: [
                     for (final item in _results)
                       ListItem(
-                        key: Key('cf_result_${item.ip}'),
+                        key: _interrupted ? null : Key('cf_result_${item.ip}'),
                         onTap:
                             _mode == CfMode.fixed &&
+                                !_interrupted &&
                                 item.reachable &&
                                 !_independent
                             ? () => _selectResult(item)

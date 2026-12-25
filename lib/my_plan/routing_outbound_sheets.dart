@@ -16,48 +16,26 @@ List<MyPlanNodeSummary> resolveEffectiveMyPlanNodes(
   List<MyPlanNodeSummary> nodes,
   MyPlanRoutingTree tree,
 ) {
-  final optionById = <String, MyPlanRoutingTreeNodeOption>{
+  if (!tree.hasNodeOptions) return nodes;
+  final summaries = {for (final node in nodes) node.nodeId: node};
+  return [
     for (final opt in tree.nodeOptions)
-      if (opt.nodeId.isNotEmpty) opt.nodeId: opt,
-  };
-  final hasPlanCatalog = tree.nodeOptions.any((opt) => opt.entryPlans != null);
-  final seenIds = <String>{};
-  final result = <MyPlanNodeSummary>[
-    for (final node in nodes.where(
-      (node) => !hasPlanCatalog || optionById.containsKey(node.nodeId),
-    ))
-      () {
-        seenIds.add(node.nodeId);
-        final opt = optionById[node.nodeId];
-        if (opt == null) {
-          return node;
-        }
-        return node.copyWith(
-          canActAsEntry: opt.canActAsEntry,
-          canActAsEgress: opt.canActAsEgress,
-          supportsWarp: opt.supportsWarp || node.supportsWarp,
-        );
-      }(),
+      if (opt.nodeId.isNotEmpty)
+        (summaries[opt.nodeId] ??
+                MyPlanNodeSummary(
+                  nodeId: opt.nodeId,
+                  name: opt.name,
+                  role: opt.role,
+                  healthSummary: '',
+                ))
+            .copyWith(
+              role: opt.role,
+              canActAsEntry: opt.canActAsEntry,
+              canActAsEgress: opt.canActAsEgress,
+              hasSocks5Egress: opt.hasSocks5Egress,
+              supportsWarp: opt.supportsWarp,
+            ),
   ];
-  for (final opt in tree.nodeOptions) {
-    if (opt.nodeId.isEmpty || seenIds.contains(opt.nodeId)) {
-      continue;
-    }
-    seenIds.add(opt.nodeId);
-    result.add(
-      MyPlanNodeSummary(
-        nodeId: opt.nodeId,
-        name: opt.name,
-        role: opt.role,
-        healthSummary: '',
-        canActAsEntry: opt.canActAsEntry,
-        canActAsEgress: opt.canActAsEgress,
-        hasSocks5Egress: opt.hasSocks5Egress,
-        supportsWarp: opt.supportsWarp,
-      ),
-    );
-  }
-  return result;
 }
 
 String generateMyPlanOutboundProfileId(List<MyPlanOutboundProfile> existing) {
@@ -103,7 +81,7 @@ String describeMyPlanOutboundChainSummary(
         final ext = externalNodes
             .where((item) => item.id == profile.exitId)
             .firstOrNull;
-        return ext != null ? '${ext.name} (外部落地)' : profile.exitId;
+        return ext != null ? '${ext.name} (外部出口)' : profile.exitId;
       }
       final managed = nodes
           .where((item) => item.nodeId == profile.exitId)
@@ -204,20 +182,16 @@ class _MyPlanOutboundProfileSheetState
       ? _externalNodes.where((n) => n.id == _entryId).firstOrNull
       : null;
 
-  bool get _selectedManagedNodeSupportsWarp {
-    if (_entryKind != 'managed' || _entryId.trim().isEmpty) {
-      return false;
-    }
-    return (_selectedManagedEntry?.supportsWarp ?? false) ||
-        widget.tree.nodeSupportsWarp(_entryId);
-  }
+  bool get _selectedManagedNodeSupportsWarp =>
+      _selectedManagedEntry?.supportsWarp ?? false;
+
+  bool get _entryAvailable => _entryKind == 'managed'
+      ? _managedEntryNodes.any((node) => node.nodeId == _entryId)
+      : _selectedExternalEntry != null;
 
   bool get _isExternalHttpEntry =>
       _entryKind == 'external' &&
       (_selectedExternalEntry?.protocol.trim().toLowerCase() == 'http');
-
-  bool get _canUseEgressExit =>
-      _managedExitCandidates.isNotEmpty || _externalExitCandidates.isNotEmpty;
 
   List<MyPlanNodeSummary> get _managedExitCandidates {
     if (_isExternalHttpEntry) {
@@ -258,45 +232,33 @@ class _MyPlanOutboundProfileSheetState
   }
 
   void _ensureValidSelectionState() {
-    if (_entryKind == 'managed') {
-      final managedEntries = _managedEntryNodes;
-      if (_entryId.isEmpty) {
-        _entryId = managedEntries.isNotEmpty ? managedEntries.first.nodeId : '';
-      }
-    } else {
-      if (!_externalNodes.any((n) => n.id == _entryId)) {
-        _entryId = _externalNodes.isNotEmpty ? _externalNodes.first.id : '';
-      }
+    _error = null;
+    if (_entryId.isEmpty) {
+      _entryId = _entryKind == 'managed'
+          ? _managedEntryNodes.firstOrNull?.nodeId ?? ''
+          : _externalNodes.firstOrNull?.id ?? '';
     }
-
     if (_exitMode == 'warp' && !_selectedManagedNodeSupportsWarp) {
       _exitMode = 'direct';
     }
-
-    if (_exitMode == 'egress') {
-      // A stale exit requires an explicit replacement, even when only one
-      // eligible destination remains. Only preselect on a new egress choice.
-      if (_exitId.isEmpty) {
-        if (_managedExitCandidates.isNotEmpty) {
-          _exitKind = 'managed';
-          _exitId = _managedExitCandidates.first.nodeId;
-        } else if (_externalExitCandidates.isNotEmpty) {
-          _exitKind = 'external';
-          _exitId = _externalExitCandidates.first.id;
-        }
-      }
-      _fallbackExits = [
-        for (final fb in _fallbackExits)
-          if (_isValidExitTarget(fb.kind, fb.id) &&
-              !(fb.kind == _exitKind && fb.id == _exitId))
-            fb,
-      ];
-    } else {
+    if (_exitMode != 'egress') {
       _exitKind = '';
       _exitId = '';
       _egressFallbackEnabled = false;
       _fallbackExits = const [];
+      return;
     }
+    if (_fallbackExits.isEmpty) return;
+    _fallbackExits = normalizeMyPlanFallbackExits(
+      _fallbackExits,
+      exitMode: _exitMode,
+      entryKind: _entryKind,
+      entryId: _entryId,
+      exitKind: _exitKind,
+      exitId: _exitId,
+    );
+    // An empty enabled list would expand a specific backup to every exit.
+    if (_fallbackExits.isEmpty) _egressFallbackEnabled = false;
   }
 
   @override
@@ -328,7 +290,6 @@ class _MyPlanOutboundProfileSheetState
       _fallbackExits = const [];
       _setAsDefault = widget.tree.outboundProfiles.isEmpty;
     }
-    _ensureValidSelectionState();
   }
 
   @override
@@ -405,11 +366,8 @@ class _MyPlanOutboundProfileSheetState
 
   void _handleSave() {
     final strings = myPlanRoutingStrings(context);
-    if (_entryKind == 'managed' && _entryId.isNotEmpty &&
-        !_managedEntryNodes.any((node) => node.nodeId == _entryId)) {
-      setState(() => _error = strings.isZh
-          ? '原入口已不可用，请重新选择入口'
-          : 'The previous entry is unavailable. Choose another entry.');
+    if (_entryId.isNotEmpty && !_entryAvailable) {
+      setState(() => _error = strings.unavailableEntryHint);
       return;
     }
     if (_entryId.trim().isEmpty) {
@@ -432,6 +390,12 @@ class _MyPlanOutboundProfileSheetState
       setState(() {
         _error = strings.unavailableExitHint;
       });
+      return;
+    }
+
+    if (_egressFallbackEnabled &&
+        _fallbackExits.any((ref) => !_isValidExitTarget(ref.kind, ref.id))) {
+      setState(() => _error = strings.unavailableBackupHint);
       return;
     }
 
@@ -537,42 +501,44 @@ class _MyPlanOutboundProfileSheetState
     );
   }
 
-  List<MyPlanFallbackExitRef> get _availableBackupRefs {
-    final selected = {
-      for (final fb in _fallbackExits) '${fb.kind}:${fb.id}',
-      if (_exitId.isNotEmpty) '$_exitKind:$_exitId',
-    };
-    return [
-      for (final node in _managedExitCandidates)
-        if (!selected.contains('managed:${node.nodeId}'))
-          MyPlanFallbackExitRef(kind: 'managed', id: node.nodeId),
-      for (final ext in _externalExitCandidates)
-        if (!selected.contains('external:${ext.id}'))
-          MyPlanFallbackExitRef(kind: 'external', id: ext.id),
-    ];
-  }
-
   @override
   Widget build(BuildContext context) {
     final strings = myPlanRoutingStrings(context);
     final colorScheme = context.colorScheme;
     final option = _entryOption;
     final managedEntries = _managedEntryNodes;
-    final managedExits = _managedExitCandidates;
-    final externalExits = _externalExitCandidates;
-    final availableBackupRefs = _availableBackupRefs;
+    final backups = _egressFallbackEnabled
+        ? _fallbackExits.toSet()
+        : const <MyPlanFallbackExitRef>{};
+    final managedExits = _managedExitCandidates.where(
+      (node) => !backups.contains(MyPlanFallbackExitRef(kind: 'managed', id: node.nodeId)),
+    ).toList();
+    final externalExits = _externalExitCandidates.where(
+      (node) => !backups.contains(MyPlanFallbackExitRef(kind: 'external', id: node.id)),
+    ).toList();
+    final availableBackupRefs = [
+      for (final node in managedExits)
+        if (_exitKind != 'managed' || node.nodeId != _exitId)
+          MyPlanFallbackExitRef(kind: 'managed', id: node.nodeId),
+      for (final ext in externalExits)
+        if (_exitKind != 'external' || ext.id != _exitId)
+          MyPlanFallbackExitRef(kind: 'external', id: ext.id),
+    ];
 
     final availableExitModes = [
       'direct',
       if (_selectedManagedNodeSupportsWarp) 'warp',
-      if (_canUseEgressExit || _exitMode == 'egress') 'egress',
+      if (managedExits.isNotEmpty || externalExits.isNotEmpty) 'egress',
     ];
 
     return FormPage(
       title: _isEditing
           ? strings.editOutboundProfileTitle
           : strings.createOutboundProfileTitle,
-      error: _error,
+      error: _error ??
+          (_entryId.isNotEmpty && !_entryAvailable
+              ? strings.unavailableEntryHint
+              : null),
       onSave: _handleSave,
       children: [
         generateSection(
@@ -719,26 +685,32 @@ class _MyPlanOutboundProfileSheetState
             ),
           ),
         ],
-        const SizedBox(height: 16),
-        generateSection(
-          items: [
-            ListItem<String>.options(
-              key: const Key('outbound_sheet_exit_mode'),
-              title: Text(strings.exitModeSectionTitle),
-              value: availableExitModes.contains(_exitMode)
-                  ? _exitMode
-                  : 'direct',
-              options: availableExitModes,
-              textBuilder: formatMyPlanExitModeLabel,
-              onChanged: (val) {
-                setState(() {
-                  _exitMode = val;
-                  _ensureValidSelectionState();
-                });
-              },
-            ),
-          ],
-        ),
+        if (availableExitModes.length > 1 || _exitMode != 'direct') ...[
+          const SizedBox(height: 16),
+          generateSection(
+            items: [
+              ListItem<String>.options(
+                key: const Key('outbound_sheet_exit_mode'),
+                title: Text(strings.exitModeSectionTitle),
+                value: _exitMode,
+                options: availableExitModes,
+                textBuilder: (value) => availableExitModes.contains(value)
+                    ? formatMyPlanExitModeLabel(value)
+                    : (strings.isZh ? '已不可用' : 'Unavailable'),
+                onChanged: (val) {
+                  setState(() {
+                    if (val == 'egress' && _exitMode != 'egress') {
+                      _exitKind = managedExits.isNotEmpty ? 'managed' : 'external';
+                      _exitId = managedExits.firstOrNull?.nodeId ?? externalExits.first.id;
+                    }
+                    _exitMode = val;
+                    _ensureValidSelectionState();
+                  });
+                },
+              ),
+            ],
+          ),
+        ],
         if (_exitMode == 'egress') ...[
           const SizedBox(height: 16),
           generateSection(
@@ -806,22 +778,29 @@ class _MyPlanOutboundProfileSheetState
                 ),
             ],
           ),
-          const SizedBox(height: 16),
-          generateSection(
-            footer: _egressFallbackEnabled
-                ? strings.egressFallbackToggleSubtitle
-                : strings.egressFallbackLockedSubtitle,
-            last: !_egressFallbackEnabled,
-            items: [
-              ListItem.toggle(
-                key: const Key('outbound_sheet_fallback_toggle'),
-                title: Text(strings.egressFallbackToggleTitle),
-                value: _egressFallbackEnabled,
-                onChanged: (value) =>
-                    setState(() => _egressFallbackEnabled = value),
-              ),
-            ],
-          ),
+          if (_egressFallbackEnabled ||
+              (_isValidExitTarget(_exitKind, _exitId) &&
+                  managedExits.length + externalExits.length > 1)) ...[
+            const SizedBox(height: 16),
+            generateSection(
+              footer: _egressFallbackEnabled
+                  ? strings.egressFallbackToggleSubtitle
+                  : strings.egressFallbackLockedSubtitle,
+              last: !_egressFallbackEnabled,
+              items: [
+                ListItem.toggle(
+                  key: const Key('outbound_sheet_fallback_toggle'),
+                  title: Text(strings.egressFallbackToggleTitle),
+                  value: _egressFallbackEnabled,
+                  onChanged: (value) => setState(() {
+                    _error = null;
+                    _egressFallbackEnabled = value;
+                    if (!value) _fallbackExits = const [];
+                  }),
+                ),
+              ],
+            ),
+          ],
           if (_egressFallbackEnabled)
             generateSection(
               title: strings.backupExitNodesTitle,
@@ -830,7 +809,9 @@ class _MyPlanOutboundProfileSheetState
                   DecorationListItem(
                     key: const Key('outbound_sheet_backup_empty'),
                     title: Text(
-                      strings.backupExitNodesEmptyHint,
+                      availableBackupRefs.isEmpty
+                          ? strings.noMoreBackupExitsHint
+                          : strings.backupExitNodesEmptyHint,
                       style: AppTextStyle.footnote
                           .of(context)
                           .copyWith(color: colorScheme.onSurfaceVariant),
@@ -846,12 +827,18 @@ class _MyPlanOutboundProfileSheetState
                         '#${idx + 1}',
                         style: AppTextStyle.footnote.of(context).toTabular,
                       ),
-                      title: Text(
-                        _exitCandidateLabel(_fallbackExits[idx], strings),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
+                      title: Row(
                         children: [
+                          Expanded(
+                            child: Text(
+                              _isValidExitTarget(
+                                _fallbackExits[idx].kind,
+                                _fallbackExits[idx].id,
+                              )
+                                  ? _exitCandidateLabel(_fallbackExits[idx], strings)
+                                  : strings.unavailableBackupHint,
+                            ),
+                          ),
                           IconButton(
                             key: Key(
                               'outbound_sheet_backup_up_${_fallbackExits[idx].kind}_${_fallbackExits[idx].id}',
@@ -897,6 +884,12 @@ class _MyPlanOutboundProfileSheetState
                             icon: const GlyphIcon(AppGlyphs.close),
                             onPressed: () {
                               setState(() {
+                                _error = null;
+                                final removed = _fallbackExits[idx];
+                                if (_fallbackExits.length == 1 &&
+                                    !_isValidExitTarget(removed.kind, removed.id)) {
+                                  _egressFallbackEnabled = false;
+                                }
                                 _fallbackExits = [
                                   for (var i = 0;
                                       i < _fallbackExits.length;
@@ -1129,7 +1122,7 @@ class _MyPlanExternalNodesSheetState extends State<MyPlanExternalNodesSheet> {
                     key: Key('external_node_item_${node.id}'),
                     title: Text(node.name),
                     subtitle: Text(
-                      '${formatMyPlanExternalProtocolLabel(node.protocol)} / ${node.endpointSummary}${node.canActAsEgress ? ' / 可落地' : ''}',
+                      '${formatMyPlanExternalProtocolLabel(node.protocol)} / ${node.endpointSummary}${node.canActAsEgress ? ' / 可作出口' : ''}',
                       style: AppTextStyle.caption1.of(context).toTabular,
                     ),
                     trailing: Row(

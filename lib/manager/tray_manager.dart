@@ -5,6 +5,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/tray.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/state.dart';
@@ -31,6 +32,11 @@ class _TrayManagerState extends ConsumerState<TrayManager> {
     super.initState();
     _subscription = Tray.instance.events.listen(_handleTrayEvent);
     ref.listenManual(trayStateProvider, (prev, next) {
+      if (prev != next) {
+        _requestUpdate();
+      }
+    });
+    ref.listenManual(myPlanManagedActiveProvider, (prev, next) {
       if (prev != next) {
         _requestUpdate();
       }

@@ -1,5 +1,6 @@
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:rust_api/tray.dart';
@@ -241,6 +242,9 @@ class AppTray implements TrayPort {
     required TrayState trayState,
     required ProviderReader read,
   }) {
+    if (read(myPlanManagedActiveProvider)) {
+      return buildMyPlanTrayGroupMenu(read: read);
+    }
     if (trayState.groups.isEmpty) {
       return const [];
     }

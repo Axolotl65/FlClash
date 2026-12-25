@@ -1054,7 +1054,7 @@ List<MyPlanNodeSummary> resolveMyPlanEntryNodes(
   final edges = nodes
       .where((node) => node.canActAsEntry && node.role.trim().toLowerCase() != 'egress')
       .toList();
-  return edges.isNotEmpty ? edges : nodes;
+  return edges;
 }
 
 List<MyPlanNodeSummary> resolveMyPlanCandidateExits(
