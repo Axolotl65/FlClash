@@ -1104,12 +1104,20 @@ class _MyPlanAdvancedPrivacySectionState
     LocalPrivacyProbeReport report,
   ) {
     if (report.status != PrivacyProbeStatus.pass &&
-        report.summary == report.overseasStun.summary) {
+        (report.summary == report.overseasStun.summary ||
+            report.summary == report.overseasIpv6Stun?.summary)) {
       return strings.isZh
           ? '检测到隐私异常，请核对下方明细'
           : 'Privacy issues detected; see details below';
     }
     return report.summary;
+  }
+
+  String _dnsSubtitleText(DnsLeakCheckResult dns) {
+    if (dns.ipv4Summary.isNotEmpty && dns.ipv6Summary.isNotEmpty) {
+      return '${dns.ipv4Summary}\n${dns.ipv6Summary}';
+    }
+    return dns.summary;
   }
 
   @override
@@ -1204,9 +1212,34 @@ class _MyPlanAdvancedPrivacySectionState
                 ),
               ),
               DecorationListItem(
+                key: const ValueKey('my_plan_probe_overseas_ipv6_stun'),
+                title: Text(strings.privacyProbeOverseasIpv6StunTitle),
+                subtitle: Text(
+                  report.overseasIpv6Stun?.summary ??
+                      (strings.isZh
+                          ? '尚未执行 IPv6 STUN 检测'
+                          : 'IPv6 STUN not probed yet'),
+                  style: AppTextStyle.footnote.of(context).toTabular,
+                ),
+                trailing: Text(
+                  strings.privacyStatusLabel(
+                    report.overseasIpv6Stun?.status.wireName ?? 'none',
+                  ),
+                  style: TextStyle(
+                    color: _statusColor(
+                      context,
+                      report.overseasIpv6Stun?.status.wireName ?? 'none',
+                    ),
+                  ),
+                ),
+              ),
+              DecorationListItem(
                 key: const ValueKey('my_plan_probe_dns_check'),
                 title: Text(strings.privacyProbeDnsTitle),
-                subtitle: Text(report.dnsLeakCheck.summary),
+                subtitle: Text(
+                  _dnsSubtitleText(report.dnsLeakCheck),
+                  style: AppTextStyle.footnote.of(context).toTabular,
+                ),
                 trailing: Text(
                   strings.privacyStatusLabel(
                     report.dnsLeakCheck.status.wireName,

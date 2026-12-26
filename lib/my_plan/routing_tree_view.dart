@@ -594,6 +594,7 @@ class _MyPlanRoutingTreeSectionState
                       nodes: _effectiveNodes,
                       externalNodes: _externalNodes,
                       strings: strings,
+                      nodeOptions: _tree.nodeOptions,
                     );
                     final telemetryWidget = _buildOutboundTelemetryWidget(
                       context,

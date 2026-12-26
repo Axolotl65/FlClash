@@ -494,6 +494,7 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
                         nodes: effectiveNodes,
                         externalNodes: widget.tree.externalNodes,
                         strings: strings,
+                        nodeOptions: widget.tree.nodeOptions,
                       ),
                     ),
                     trailing: _outboundId == ob.id

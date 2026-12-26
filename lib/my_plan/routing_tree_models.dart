@@ -906,6 +906,7 @@ class MyPlanOutboundProfile {
   final String protocol;
   final String xhttpMode;
   final MyPlanOutboundTransport transport;
+  final MyPlanXhttpTransport? xhttpTransport;
   final String exitMode;
   final String exitKind;
   final String exitId;
@@ -920,6 +921,7 @@ class MyPlanOutboundProfile {
     this.protocol = 'auto',
     this.xhttpMode = '',
     this.transport = followEntryPlan,
+    this.xhttpTransport,
     this.exitMode = 'direct',
     this.exitKind = '',
     this.exitId = '',
@@ -938,13 +940,24 @@ class MyPlanOutboundProfile {
     final transport = entryKind == 'managed'
         ? readOutboundTransport(json)
         : followEntryPlan;
+    final rawXhttpTransport = entryKind == 'managed'
+        ? json['xhttp_transport']
+        : null;
+    final xhttpTransport = rawXhttpTransport is Map
+        ? MyPlanXhttpTransport.fromJson(
+            Map<String, Object?>.from(rawXhttpTransport),
+          )
+        : null;
     final protocol = entryKind != 'managed'
         ? ''
-        : transport != followEntryPlan
+        : (transport != followEntryPlan || xhttpTransport != null)
         ? 'auto'
         : normalizeMyPlanRoutingProtocol(json['protocol']);
     final xhttpMode =
-        entryKind == 'managed' && isMyPlanXhttpProtocol(protocol)
+        entryKind == 'managed' &&
+            transport == followEntryPlan &&
+            xhttpTransport == null &&
+            isMyPlanXhttpProtocol(protocol)
         ? normalizeMyPlanOutboundXhttpMode(json['xhttp_mode'])
         : '';
     var exitMode = normalizeMyPlanRoutingExitMode(json['exit_mode']);
@@ -966,6 +979,7 @@ class MyPlanOutboundProfile {
       entryId: entryId,
       protocol: protocol,
       transport: transport,
+      xhttpTransport: xhttpTransport,
       xhttpMode: xhttpMode,
       exitMode: exitMode,
       exitKind: exitKind,
@@ -991,16 +1005,18 @@ class MyPlanOutboundProfile {
       exitKind: exitKind,
       exitId: exitId,
     );
+    final useLegacyProtocol =
+        transport == followEntryPlan && xhttpTransport == null;
     return {
       'id': id,
       'name': name,
       'entry_kind': entryKind,
       'entry_id': entryId,
       if (isManagedEntry) ...{
-        'protocol': transport == followEntryPlan ? protocol : 'auto',
-        if (transport == followEntryPlan && xhttpMode.isNotEmpty)
-          'xhttp_mode': xhttpMode,
+        'protocol': useLegacyProtocol ? protocol : 'auto',
+        if (useLegacyProtocol && xhttpMode.isNotEmpty) 'xhttp_mode': xhttpMode,
         ...encodeOutboundTransport(transport),
+        if (xhttpTransport case final xt?) 'xhttp_transport': xt.toJson(),
       },
       'exit_mode': exitMode,
       if (exitMode == 'egress') ...{
@@ -1022,6 +1038,8 @@ class MyPlanOutboundProfile {
     String? protocol,
     String? xhttpMode,
     MyPlanOutboundTransport? transport,
+    MyPlanXhttpTransport? xhttpTransport,
+    bool clearXhttpTransport = false,
     String? exitMode,
     String? exitKind,
     String? exitId,
@@ -1032,16 +1050,28 @@ class MyPlanOutboundProfile {
         ? normalizeMyPlanOutboundEntryKind(entryKind)
         : this.entryKind;
     final nextEntryId = (entryId ?? this.entryId).trim();
-    final nextTransport = nextEntryKind == 'managed' && nextEntryId == this.entryId
+    final nextTransport =
+        nextEntryKind == 'managed' && nextEntryId == this.entryId
         ? transport ?? this.transport
         : followEntryPlan;
+    final nextXhttpTransport = nextEntryKind == 'managed'
+        ? (clearXhttpTransport
+              ? null
+              : (xhttpTransport ??
+                    (nextEntryId == this.entryId
+                        ? this.xhttpTransport
+                        : null)))
+        : null;
     final nextProtocol = nextEntryKind != 'managed'
         ? ''
-        : nextTransport != followEntryPlan
+        : (nextTransport != followEntryPlan || nextXhttpTransport != null)
         ? 'auto'
         : normalizeMyPlanRoutingProtocol(protocol ?? this.protocol);
     final nextXhttpMode =
-        nextEntryKind == 'managed' && isMyPlanXhttpProtocol(nextProtocol)
+        nextEntryKind == 'managed' &&
+            nextTransport == followEntryPlan &&
+            nextXhttpTransport == null &&
+            isMyPlanXhttpProtocol(nextProtocol)
         ? normalizeMyPlanOutboundXhttpMode(xhttpMode ?? this.xhttpMode)
         : '';
     var nextExitMode = exitMode != null
@@ -1066,6 +1096,7 @@ class MyPlanOutboundProfile {
       entryId: nextEntryId,
       protocol: nextProtocol,
       transport: nextTransport,
+      xhttpTransport: nextXhttpTransport,
       xhttpMode: nextXhttpMode,
       exitMode: nextExitMode,
       exitKind: nextExitKind,
@@ -1092,6 +1123,7 @@ class MyPlanOutboundProfile {
         other.protocol == protocol &&
         other.xhttpMode == xhttpMode &&
         other.transport == transport &&
+        other.xhttpTransport == xhttpTransport &&
         other.exitMode == exitMode &&
         other.exitKind == exitKind &&
         other.exitId == exitId &&
@@ -1108,6 +1140,7 @@ class MyPlanOutboundProfile {
     protocol,
     xhttpMode,
     transport,
+    xhttpTransport,
     exitMode,
     exitKind,
     exitId,
@@ -1205,6 +1238,7 @@ class MyPlanRoutingTreeNodeOption {
   final String defaultPlanId;
   final String fixedPlanId;
   final List<MyPlanEntryPlan>? entryPlans;
+  final MyPlanNodeXhttpCapabilities? xhttpCapabilities;
 
   const MyPlanRoutingTreeNodeOption({
     required this.nodeId,
@@ -1217,6 +1251,7 @@ class MyPlanRoutingTreeNodeOption {
     this.defaultPlanId = '',
     this.fixedPlanId = '',
     this.entryPlans,
+    this.xhttpCapabilities,
   }) : canActAsEgress = canActAsEgress ?? role == 'egress';
 
   bool get isEgressCapable => canActAsEgress;
@@ -1234,6 +1269,7 @@ class MyPlanRoutingTreeNodeOption {
     final rawRole = json['role'] is String
         ? (json['role'] as String).trim().toLowerCase()
         : '';
+    final rawCaps = json['xhttp_capabilities'];
     return MyPlanRoutingTreeNodeOption(
       nodeId: rawId,
       name: rawName.isNotEmpty ? rawName : rawId,
@@ -1250,6 +1286,11 @@ class MyPlanRoutingTreeNodeOption {
                 readEntryPlan(item as Map),
             ]
           : null,
+      xhttpCapabilities: rawCaps is Map
+          ? MyPlanNodeXhttpCapabilities.fromJson(
+              Map<String, Object?>.from(rawCaps),
+            )
+          : null,
     );
   }
 
@@ -1263,7 +1304,9 @@ class MyPlanRoutingTreeNodeOption {
     'supports_warp': supportsWarp,
     if (defaultPlanId.isNotEmpty) 'default_plan_id': defaultPlanId,
     if (fixedPlanId.isNotEmpty) 'fixed_plan_id': fixedPlanId,
-    if (entryPlans case final plans?) 'entry_plans': plans.map(describeEntryPlan).toList(),
+    if (entryPlans case final plans?)
+      'entry_plans': plans.map(describeEntryPlan).toList(),
+    if (xhttpCapabilities case final caps?) 'xhttp_capabilities': caps.toJson(),
   };
 
   MyPlanRoutingTreeNodeOption copyWith({
@@ -1274,6 +1317,8 @@ class MyPlanRoutingTreeNodeOption {
     bool? canActAsEgress,
     bool? hasSocks5Egress,
     bool? supportsWarp,
+    MyPlanNodeXhttpCapabilities? xhttpCapabilities,
+    bool clearXhttpCapabilities = false,
   }) {
     return MyPlanRoutingTreeNodeOption(
       nodeId: nodeId ?? this.nodeId,
@@ -1286,6 +1331,9 @@ class MyPlanRoutingTreeNodeOption {
       defaultPlanId: defaultPlanId,
       fixedPlanId: fixedPlanId,
       entryPlans: entryPlans,
+      xhttpCapabilities: clearXhttpCapabilities
+          ? null
+          : (xhttpCapabilities ?? this.xhttpCapabilities),
     );
   }
 
@@ -1301,7 +1349,11 @@ class MyPlanRoutingTreeNodeOption {
         other.supportsWarp == supportsWarp &&
         other.defaultPlanId == defaultPlanId &&
         other.fixedPlanId == fixedPlanId &&
-        const ListEquality<MyPlanEntryPlan>().equals(other.entryPlans, entryPlans);
+        const ListEquality<MyPlanEntryPlan>().equals(
+          other.entryPlans,
+          entryPlans,
+        ) &&
+        other.xhttpCapabilities == xhttpCapabilities;
   }
 
   @override
@@ -1316,6 +1368,7 @@ class MyPlanRoutingTreeNodeOption {
     defaultPlanId,
     fixedPlanId,
     const ListEquality<MyPlanEntryPlan>().hash(entryPlans),
+    xhttpCapabilities,
   );
 }
 

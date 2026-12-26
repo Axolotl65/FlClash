@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 
 const defaultDomesticStunHost = 'stun.miwifi.com';
+const defaultDomesticStunFallbackHosts = <String>['stun.chat.bilibili.com'];
 const defaultOverseasStunHost = 'stun.cloudflare.com';
 const defaultStunPort = 3478;
 const defaultDnsCheckDomains = <String>[
@@ -362,7 +363,13 @@ class DnsLeakCheckResult {
   final List<String> domainsChecked;
   final Map<String, List<String>> resolvedIpsByDomain;
   final bool fakeIpDetected;
+  final bool ipv4FakeIpDetected;
+  final bool ipv6FakeIpDetected;
   final bool unexpectedIpv6Detected;
+  final bool realPublicIpv4Detected;
+  final bool realPublicIpv6Detected;
+  final String ipv4Summary;
+  final String ipv6Summary;
   final String summary;
 
   const DnsLeakCheckResult({
@@ -370,7 +377,13 @@ class DnsLeakCheckResult {
     this.domainsChecked = const [],
     this.resolvedIpsByDomain = const {},
     this.fakeIpDetected = false,
+    this.ipv4FakeIpDetected = false,
+    this.ipv6FakeIpDetected = false,
     this.unexpectedIpv6Detected = false,
+    this.realPublicIpv4Detected = false,
+    this.realPublicIpv6Detected = false,
+    this.ipv4Summary = '',
+    this.ipv6Summary = '',
     required this.summary,
   });
 
@@ -379,7 +392,13 @@ class DnsLeakCheckResult {
     'domains_checked': domainsChecked,
     'resolved_ips_by_domain': resolvedIpsByDomain,
     'fake_ip_detected': fakeIpDetected,
+    'ipv4_fake_ip_detected': ipv4FakeIpDetected,
+    'ipv6_fake_ip_detected': ipv6FakeIpDetected,
     'unexpected_ipv6_detected': unexpectedIpv6Detected,
+    'real_public_ipv4_detected': realPublicIpv4Detected,
+    'real_public_ipv6_detected': realPublicIpv6Detected,
+    if (ipv4Summary.isNotEmpty) 'ipv4_summary': ipv4Summary,
+    if (ipv6Summary.isNotEmpty) 'ipv6_summary': ipv6Summary,
     'summary': summary,
   };
 
@@ -397,6 +416,8 @@ class DnsLeakCheckResult {
         }
       }
     }
+    final ipv4Fake = json['ipv4_fake_ip_detected'] == true;
+    final ipv6Fake = json['ipv6_fake_ip_detected'] == true;
     return DnsLeakCheckResult(
       status: PrivacyProbeStatus.parse(json['status']),
       domainsChecked: rawDomains is List
@@ -406,8 +427,18 @@ class DnsLeakCheckResult {
             ])
           : const [],
       resolvedIpsByDomain: Map.unmodifiable(parsedMap),
-      fakeIpDetected: json['fake_ip_detected'] == true,
+      fakeIpDetected: json['fake_ip_detected'] == true || ipv4Fake || ipv6Fake,
+      ipv4FakeIpDetected: ipv4Fake,
+      ipv6FakeIpDetected: ipv6Fake,
       unexpectedIpv6Detected: json['unexpected_ipv6_detected'] == true,
+      realPublicIpv4Detected: json['real_public_ipv4_detected'] == true,
+      realPublicIpv6Detected: json['real_public_ipv6_detected'] == true,
+      ipv4Summary: json['ipv4_summary'] is String
+          ? json['ipv4_summary'] as String
+          : '',
+      ipv6Summary: json['ipv6_summary'] is String
+          ? json['ipv6_summary'] as String
+          : '',
       summary: json['summary'] is String ? json['summary'] as String : '',
     );
   }
@@ -420,6 +451,7 @@ class LocalPrivacyProbeReport {
   final bool clientIpv6Enabled;
   final StunProbeResult domesticStun;
   final StunProbeResult overseasStun;
+  final StunProbeResult? overseasIpv6Stun;
   final DnsLeakCheckResult dnsLeakCheck;
   final MyPlanPrivacyAuditReport? serverAudit;
   final String summary;
@@ -431,6 +463,7 @@ class LocalPrivacyProbeReport {
     required this.clientIpv6Enabled,
     required this.domesticStun,
     required this.overseasStun,
+    this.overseasIpv6Stun,
     required this.dnsLeakCheck,
     this.serverAudit,
     required this.summary,
@@ -443,6 +476,8 @@ class LocalPrivacyProbeReport {
     'client_ipv6_enabled': clientIpv6Enabled,
     'domestic_stun': domesticStun.toJson(),
     'overseas_stun': overseasStun.toJson(),
+    if (overseasIpv6Stun != null)
+      'overseas_ipv6_stun': overseasIpv6Stun!.toJson(),
     'dns_leak_check': dnsLeakCheck.toJson(),
     if (serverAudit != null) 'server_audit': serverAudit!.toJson(),
     'summary': summary,
@@ -450,6 +485,7 @@ class LocalPrivacyProbeReport {
 
   factory LocalPrivacyProbeReport.fromJson(Map<String, Object?> json) {
     final rawServer = json['server_audit'];
+    final rawOverseasV6 = json['overseas_ipv6_stun'];
     return LocalPrivacyProbeReport(
       status: PrivacyProbeStatus.parse(json['status']),
       checkedAt:
@@ -463,6 +499,9 @@ class LocalPrivacyProbeReport {
       overseasStun: StunProbeResult.fromJson(
         Map<String, Object?>.from((json['overseas_stun'] as Map?) ?? const {}),
       ),
+      overseasIpv6Stun: rawOverseasV6 is Map
+          ? StunProbeResult.fromJson(Map<String, Object?>.from(rawOverseasV6))
+          : null,
       dnsLeakCheck: DnsLeakCheckResult.fromJson(
         Map<String, Object?>.from(
           (json['dns_leak_check'] as Map?) ?? const {},
@@ -521,6 +560,12 @@ class PrivacyProbeScheduler {
 }
 
 typedef MyPlanDnsLookupFn = Future<List<InternetAddress>> Function(String host);
+typedef MyPlanDnsLookupByTypeFn =
+    Future<List<InternetAddress>> Function(
+      String host,
+      InternetAddressType type,
+    );
+typedef MyPlanLocalIpv6AddressesFn = Future<List<InternetAddress>> Function();
 typedef MyPlanUdpStunExchangeFn =
     Future<Uint8List?> Function(
       InternetAddress address,
@@ -533,6 +578,37 @@ typedef MyPlanServerPrivacyAuditFn =
 
 Future<List<InternetAddress>> defaultMyPlanDnsLookup(String host) {
   return InternetAddress.lookup(host).timeout(const Duration(seconds: 3));
+}
+
+Future<List<InternetAddress>> defaultMyPlanDnsLookupByType(
+  String host,
+  InternetAddressType type,
+) {
+  return InternetAddress.lookup(
+    host,
+    type: type,
+  ).timeout(const Duration(seconds: 3));
+}
+
+Future<List<InternetAddress>> defaultMyPlanLocalIpv6Addresses() async {
+  try {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv6,
+      includeLinkLocal: false,
+      includeLoopback: false,
+    );
+    final out = <InternetAddress>[];
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        if (_isPublicUnicastIpv6(addr)) {
+          out.add(addr);
+        }
+      }
+    }
+    return out;
+  } catch (_) {
+    return const [];
+  }
 }
 
 Future<Uint8List?> defaultMyPlanUdpStunExchange(
@@ -616,33 +692,103 @@ bool _isPublicUnicastIpv6(InternetAddress address) {
   if (address.type != InternetAddressType.IPv6) {
     return false;
   }
+  final raw = address.rawAddress;
+  if (raw.length != 16) {
+    return false;
+  }
   if (_isLoopbackOrUnspecified(address) ||
       address.isLinkLocal ||
       address.isMulticast ||
       isMihomoFakeIpV6(address)) {
     return false;
   }
+  // Exclude IPv4-mapped IPv6 addresses (::ffff:0:0/96).
+  var isV4Mapped = true;
+  for (var i = 0; i < 10; i++) {
+    if (raw[i] != 0) {
+      isV4Mapped = false;
+      break;
+    }
+  }
+  if (isV4Mapped && raw[10] == 0xFF && raw[11] == 0xFF) {
+    return false;
+  }
   return true;
+}
+
+/// Returns true when [a] and [b] are both IPv6 addresses sharing identical raw bytes.
+bool _sameIpv6Bytes(InternetAddress a, InternetAddress b) {
+  if (a.type != InternetAddressType.IPv6 ||
+      b.type != InternetAddressType.IPv6) {
+    return false;
+  }
+  final rawA = a.rawAddress;
+  final rawB = b.rawAddress;
+  if (rawA.length != 16 || rawB.length != 16) {
+    return false;
+  }
+  for (var i = 0; i < 16; i++) {
+    if (rawA[i] != rawB[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Returns true when [a] and [b] are both IPv6 addresses sharing the same `/64` prefix.
+bool sameIpv6Prefix64(InternetAddress a, InternetAddress b) {
+  if (a.type != InternetAddressType.IPv6 ||
+      b.type != InternetAddressType.IPv6) {
+    return false;
+  }
+  final rawA = a.rawAddress;
+  final rawB = b.rawAddress;
+  if (rawA.length != 16 || rawB.length != 16) {
+    return false;
+  }
+  for (var i = 0; i < 8; i++) {
+    if (rawA[i] != rawB[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+InternetAddress? _tryParseIpv6(String? ip) {
+  if (ip == null || ip.isEmpty) {
+    return null;
+  }
+  final parsed = InternetAddress.tryParse(ip);
+  if (parsed == null || parsed.type != InternetAddressType.IPv6) {
+    return null;
+  }
+  return parsed;
 }
 
 class MyPlanPrivacyProbeRunner {
   final MyPlanDnsLookupFn dnsLookup;
+  final MyPlanDnsLookupByTypeFn? dnsLookupByType;
+  final MyPlanLocalIpv6AddressesFn localIpv6Addresses;
   final MyPlanUdpStunExchangeFn udpExchange;
   final DateTime Function() now;
   final Uint8List Function() transactionIdGenerator;
   final Duration timeout;
   final String domesticStunHost;
+  final List<String> domesticStunFallbackHosts;
   final String overseasStunHost;
   final int stunPort;
   final List<String> dnsCheckDomains;
 
   const MyPlanPrivacyProbeRunner({
     this.dnsLookup = defaultMyPlanDnsLookup,
+    this.dnsLookupByType,
+    this.localIpv6Addresses = defaultMyPlanLocalIpv6Addresses,
     this.udpExchange = defaultMyPlanUdpStunExchange,
     this.now = _defaultNowUtc,
     this.transactionIdGenerator = generateStunTransactionId,
     this.timeout = const Duration(seconds: 3),
     this.domesticStunHost = defaultDomesticStunHost,
+    this.domesticStunFallbackHosts = defaultDomesticStunFallbackHosts,
     this.overseasStunHost = defaultOverseasStunHost,
     this.stunPort = defaultStunPort,
     this.dnsCheckDomains = defaultDnsCheckDomains,
@@ -650,21 +796,58 @@ class MyPlanPrivacyProbeRunner {
 
   static DateTime _defaultNowUtc() => DateTime.now().toUtc();
 
+  List<String> get _domesticHostCandidates {
+    final hosts = <String>[domesticStunHost];
+    for (final host in domesticStunFallbackHosts) {
+      if (host.isNotEmpty && !hosts.contains(host)) {
+        hosts.add(host);
+      }
+    }
+    return hosts;
+  }
+
+  Future<List<InternetAddress>> _lookupByFamily(
+    String host,
+    InternetAddressType type,
+  ) async {
+    final typedLookup = dnsLookupByType;
+    if (typedLookup != null) {
+      return typedLookup(host, type);
+    }
+    if (identical(dnsLookup, defaultMyPlanDnsLookup)) {
+      return defaultMyPlanDnsLookupByType(host, type);
+    }
+    final all = await dnsLookup(host);
+    return [
+      for (final addr in all)
+        if (addr.type == type) addr,
+    ];
+  }
+
   Future<LocalPrivacyProbeReport> runProbe({
     String stunPolicy = 'cn_direct_else_proxy',
     bool clientIpv6Enabled = false,
     MyPlanServerPrivacyAuditFn? runServerAudit,
   }) async {
     final normalizedPolicy = MyPlanSmartRouting.normalizeStunPolicy(stunPolicy);
-    final domesticFuture = _probeSingleStun(
-      label: 'domestic',
-      host: domesticStunHost,
-      port: stunPort,
-    );
+    final domesticFuture = _probeDomesticIpv4Stun();
+    final domesticIpv6Future = clientIpv6Enabled
+        ? _probeDomesticIpv6Baseline()
+        : Future<List<InternetAddress>>.value(const []);
+    final localIpv6Future = clientIpv6Enabled
+        ? localIpv6Addresses().catchError((_) => const <InternetAddress>[])
+        : Future<List<InternetAddress>>.value(const []);
     final overseasFuture = _probeSingleStun(
       label: 'overseas',
       host: overseasStunHost,
       port: stunPort,
+      addressType: InternetAddressType.IPv4,
+    );
+    final overseasIpv6Future = _probeSingleStun(
+      label: 'overseas_ipv6',
+      host: overseasStunHost,
+      port: stunPort,
+      addressType: InternetAddressType.IPv6,
     );
     final dnsFuture = checkOverseasDns(clientIpv6Enabled: clientIpv6Enabled);
     final serverAuditFuture = runServerAudit != null
@@ -672,15 +855,29 @@ class MyPlanPrivacyProbeRunner {
         : Future<MyPlanPrivacyAuditReport?>.value(null);
 
     final domesticRaw = await domesticFuture;
+    final domesticIpv6Baseline = await domesticIpv6Future;
+    final localInterfaceIpv6s = await localIpv6Future;
     final overseasRaw = await overseasFuture;
+    final overseasIpv6Raw = await overseasIpv6Future;
     final dnsLeakCheck = await dnsFuture;
     final serverAudit = await serverAuditFuture;
+
+    final localGlobalIpv6s = _mergeGlobalIpv6Baselines(
+      localInterfaceIpv6s,
+      domesticIpv6Baseline,
+    );
 
     final evaluatedDomestic = _evaluateDomesticStun(domesticRaw);
     final evaluatedOverseas = _evaluateOverseasStun(
       overseasRaw,
       domesticMappedIp: evaluatedDomestic.mappedIp,
       stunPolicy: normalizedPolicy,
+    );
+    final evaluatedOverseasIpv6 = _evaluateOverseasIpv6Stun(
+      overseasIpv6Raw,
+      localGlobalIpv6s: localGlobalIpv6s,
+      stunPolicy: normalizedPolicy,
+      clientIpv6Enabled: clientIpv6Enabled,
     );
 
     final serverStatus = switch (serverAudit?.overallStatus) {
@@ -692,6 +889,7 @@ class MyPlanPrivacyProbeRunner {
     final overall = PrivacyProbeStatus.worst([
       evaluatedDomestic.status,
       evaluatedOverseas.status,
+      evaluatedOverseasIpv6.status,
       dnsLeakCheck.status,
       if (serverAudit != null && serverAudit.hasReport) serverStatus,
     ]);
@@ -699,6 +897,7 @@ class MyPlanPrivacyProbeRunner {
     final summary = _buildReportSummary(
       overall: overall,
       overseas: evaluatedOverseas,
+      overseasIpv6: evaluatedOverseasIpv6,
       dns: dnsLeakCheck,
       serverAudit: serverAudit,
     );
@@ -710,20 +909,82 @@ class MyPlanPrivacyProbeRunner {
       clientIpv6Enabled: clientIpv6Enabled,
       domesticStun: evaluatedDomestic,
       overseasStun: evaluatedOverseas,
+      overseasIpv6Stun: evaluatedOverseasIpv6,
       dnsLeakCheck: dnsLeakCheck,
       serverAudit: serverAudit,
       summary: summary,
     );
   }
 
+  List<InternetAddress> _mergeGlobalIpv6Baselines(
+    List<InternetAddress> interfaceAddrs,
+    List<InternetAddress> domesticStunAddrs,
+  ) {
+    final seen = <String>{};
+    final out = <InternetAddress>[];
+    for (final addr in [...interfaceAddrs, ...domesticStunAddrs]) {
+      if (_isPublicUnicastIpv6(addr) && seen.add(addr.address)) {
+        out.add(addr);
+      }
+    }
+    return out;
+  }
+
+  Future<StunProbeResult> _probeDomesticIpv4Stun() async {
+    final candidates = _domesticHostCandidates;
+    StunProbeResult? lastResult;
+    for (final host in candidates) {
+      final result = await _probeSingleStun(
+        label: 'domestic',
+        host: host,
+        port: stunPort,
+        addressType: InternetAddressType.IPv4,
+      );
+      if (result.outcome == StunEndpointOutcome.reachable) {
+        return result;
+      }
+      lastResult = result;
+    }
+    return lastResult ??
+        StunProbeResult(
+          label: 'domestic',
+          host: domesticStunHost,
+          port: stunPort,
+          outcome: StunEndpointOutcome.dnsFailed,
+          status: PrivacyProbeStatus.warn,
+          summary: '未配置国内 STUN 对照节点',
+        );
+  }
+
+  Future<List<InternetAddress>> _probeDomesticIpv6Baseline() async {
+    final out = <InternetAddress>[];
+    for (final host in _domesticHostCandidates) {
+      final result = await _probeSingleStun(
+        label: 'domestic_ipv6',
+        host: host,
+        port: stunPort,
+        addressType: InternetAddressType.IPv6,
+      );
+      if (result.outcome == StunEndpointOutcome.reachable) {
+        final addr = _tryParseIpv6(result.mappedIp);
+        if (addr != null && _isPublicUnicastIpv6(addr)) {
+          out.add(addr);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
   Future<StunProbeResult> _probeSingleStun({
     required String label,
     required String host,
     required int port,
+    required InternetAddressType addressType,
   }) async {
     List<InternetAddress> addresses;
     try {
-      addresses = await dnsLookup(host);
+      addresses = await _lookupByFamily(host, addressType);
     } catch (_) {
       return StunProbeResult(
         label: label,
@@ -731,7 +992,9 @@ class MyPlanPrivacyProbeRunner {
         port: port,
         outcome: StunEndpointOutcome.dnsFailed,
         status: PrivacyProbeStatus.warn,
-        summary: 'DNS 解析失败',
+        summary: addressType == InternetAddressType.IPv6
+            ? 'IPv6 DNS 解析失败'
+            : 'DNS 解析失败',
       );
     }
     if (addresses.isEmpty) {
@@ -741,14 +1004,16 @@ class MyPlanPrivacyProbeRunner {
         port: port,
         outcome: StunEndpointOutcome.dnsFailed,
         status: PrivacyProbeStatus.warn,
-        summary: '未解析到可用地址',
+        summary: addressType == InternetAddressType.IPv6
+            ? '未解析到可用 IPv6 地址'
+            : '未解析到可用 IPv4 地址',
       );
     }
     final resolvedIps = List<String>.unmodifiable([
       for (final addr in addresses) addr.address,
     ]);
     final targetAddr = addresses.firstWhere(
-      (addr) => addr.type == InternetAddressType.IPv4,
+      (addr) => addr.type == addressType,
       orElse: () => addresses.first,
     );
     final txnId = transactionIdGenerator();
@@ -800,6 +1065,7 @@ class MyPlanPrivacyProbeRunner {
 
   StunProbeResult _evaluateDomesticStun(StunProbeResult raw) {
     if (raw.outcome == StunEndpointOutcome.reachable) {
+      final usedFallback = raw.host != domesticStunHost;
       return StunProbeResult(
         label: raw.label,
         host: raw.host,
@@ -810,7 +1076,9 @@ class MyPlanPrivacyProbeRunner {
         mappedIp: raw.mappedIp,
         mappedPort: raw.mappedPort,
         latencyMs: raw.latencyMs,
-        summary: '国内 STUN 可达（公网参考 IP ${raw.mappedIp}）',
+        summary: usedFallback
+            ? '国内 STUN 可达（备用 ${raw.host}，参考 IP ${raw.mappedIp}）'
+            : '国内 STUN 可达（公网参考 IP ${raw.mappedIp}）',
       );
     }
     return StunProbeResult(
@@ -821,7 +1089,7 @@ class MyPlanPrivacyProbeRunner {
       outcome: raw.outcome,
       status: PrivacyProbeStatus.warn,
       latencyMs: raw.latencyMs,
-      summary: '国内 STUN 未返回映射 IP（${raw.summary}）',
+      summary: '当前网络无法连接国内 STUN 对照服务器，跳过本机 IPv4 同源比对',
     );
   }
 
@@ -887,7 +1155,7 @@ class MyPlanPrivacyProbeRunner {
           mappedIp: mapped,
           mappedPort: raw.mappedPort,
           latencyMs: raw.latencyMs,
-          summary: '海外 STUN 返回 $mapped（缺少国内对照 IP，请核实是否为代理出口 IP）',
+          summary: '海外 STUN 返回 $mapped（当前无法连接国内对照 STUN，请核实是否为代理出口）',
         );
       }
       return StunProbeResult(
@@ -957,110 +1225,479 @@ class MyPlanPrivacyProbeRunner {
     );
   }
 
+  StunProbeResult _evaluateOverseasIpv6Stun(
+    StunProbeResult raw, {
+    required List<InternetAddress> localGlobalIpv6s,
+    required String stunPolicy,
+    required bool clientIpv6Enabled,
+  }) {
+    if (raw.outcome == StunEndpointOutcome.reachable) {
+      final mapped = raw.mappedIp;
+      final mappedAddr = _tryParseIpv6(mapped);
+      final isPublic = mappedAddr != null && _isPublicUnicastIpv6(mappedAddr);
+
+      if (!clientIpv6Enabled && isPublic) {
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.fail,
+          mappedIp: mapped,
+          mappedPort: raw.mappedPort,
+          latencyMs: raw.latencyMs,
+          summary: '客户端 IPv6 已关闭，但海外 IPv6 STUN 仍返回公网地址 $mapped，存在 IPv6 泄漏',
+        );
+      }
+
+      if (stunPolicy == 'cn_direct_else_reject') {
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.fail,
+          mappedIp: mapped,
+          mappedPort: raw.mappedPort,
+          latencyMs: raw.latencyMs,
+          summary: '策略为拦截海外 STUN，但 IPv6 STUN 仍收到响应（$mapped）',
+        );
+      }
+
+      if (clientIpv6Enabled && isPublic && localGlobalIpv6s.isNotEmpty) {
+        final exactMatch = localGlobalIpv6s.any(
+          (local) => _sameIpv6Bytes(local, mappedAddr),
+        );
+        final prefixMatch =
+            exactMatch ||
+            localGlobalIpv6s.any(
+              (local) => sameIpv6Prefix64(local, mappedAddr),
+            );
+        if (prefixMatch) {
+          return StunProbeResult(
+            label: raw.label,
+            host: raw.host,
+            port: raw.port,
+            resolvedIps: raw.resolvedIps,
+            outcome: raw.outcome,
+            status: PrivacyProbeStatus.fail,
+            mappedIp: mapped,
+            mappedPort: raw.mappedPort,
+            latencyMs: raw.latencyMs,
+            summary: exactMatch
+                ? '检测到真实公网 IPv6 泄漏（海外 IPv6 STUN 返回本机公网 IPv6：$mapped）'
+                : '检测到真实公网 IPv6 泄漏（海外 IPv6 STUN 与本机公网 IPv6 同前缀 /64：$mapped）',
+          );
+        }
+        if (stunPolicy == 'direct_all') {
+          return StunProbeResult(
+            label: raw.label,
+            host: raw.host,
+            port: raw.port,
+            resolvedIps: raw.resolvedIps,
+            outcome: raw.outcome,
+            status: PrivacyProbeStatus.warn,
+            mappedIp: mapped,
+            mappedPort: raw.mappedPort,
+            latencyMs: raw.latencyMs,
+            summary: '当前 STUN 策略为全部直连（direct_all），返回 $mapped',
+          );
+        }
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.pass,
+          mappedIp: mapped,
+          mappedPort: raw.mappedPort,
+          latencyMs: raw.latencyMs,
+          summary: '海外 IPv6 STUN 已走代理出口（$mapped，与本机 /64 前缀不同）',
+        );
+      }
+
+      if (stunPolicy == 'direct_all') {
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.warn,
+          mappedIp: mapped,
+          mappedPort: raw.mappedPort,
+          latencyMs: raw.latencyMs,
+          summary: '当前 STUN 策略为全部直连（direct_all），返回 $mapped',
+        );
+      }
+
+      if (isPublic && localGlobalIpv6s.isEmpty) {
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.warn,
+          mappedIp: mapped,
+          mappedPort: raw.mappedPort,
+          latencyMs: raw.latencyMs,
+          summary: '海外 IPv6 STUN 返回 $mapped（缺少本机 IPv6 对照，请核实是否为代理出口）',
+        );
+      }
+
+      return StunProbeResult(
+        label: raw.label,
+        host: raw.host,
+        port: raw.port,
+        resolvedIps: raw.resolvedIps,
+        outcome: raw.outcome,
+        status: PrivacyProbeStatus.pass,
+        mappedIp: mapped,
+        mappedPort: raw.mappedPort,
+        latencyMs: raw.latencyMs,
+        summary: '海外 IPv6 STUN 未返回真实公网地址（$mapped）',
+      );
+    }
+
+    if (raw.outcome == StunEndpointOutcome.blocked) {
+      if (stunPolicy == 'direct_all') {
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.warn,
+          latencyMs: raw.latencyMs,
+          summary: '海外 IPv6 STUN 请求超时，但策略仍为 direct_all',
+        );
+      }
+      return StunProbeResult(
+        label: raw.label,
+        host: raw.host,
+        port: raw.port,
+        resolvedIps: raw.resolvedIps,
+        outcome: raw.outcome,
+        status: PrivacyProbeStatus.pass,
+        latencyMs: raw.latencyMs,
+        summary: stunPolicy == 'cn_direct_else_reject'
+            ? '海外 IPv6 STUN 已被策略拦截，未发生 IPv6 泄漏'
+            : '海外 IPv6 STUN 已隔离阻断，未发现真实 IPv6 泄漏',
+      );
+    }
+
+    if (raw.outcome == StunEndpointOutcome.dnsFailed) {
+      if (stunPolicy == 'direct_all') {
+        return StunProbeResult(
+          label: raw.label,
+          host: raw.host,
+          port: raw.port,
+          resolvedIps: raw.resolvedIps,
+          outcome: raw.outcome,
+          status: PrivacyProbeStatus.warn,
+          latencyMs: raw.latencyMs,
+          summary: '海外 IPv6 STUN 未解析到 IPv6 地址（当前策略为 direct_all）',
+        );
+      }
+      return StunProbeResult(
+        label: raw.label,
+        host: raw.host,
+        port: raw.port,
+        resolvedIps: raw.resolvedIps,
+        outcome: raw.outcome,
+        status: PrivacyProbeStatus.pass,
+        latencyMs: raw.latencyMs,
+        summary: !clientIpv6Enabled
+            ? '客户端 IPv6 已关闭，未解析到海外 IPv6 STUN 地址'
+            : '未解析到可用海外 IPv6 STUN 地址，未发现 IPv6 泄漏',
+      );
+    }
+
+    return StunProbeResult(
+      label: raw.label,
+      host: raw.host,
+      port: raw.port,
+      resolvedIps: raw.resolvedIps,
+      outcome: raw.outcome,
+      status: PrivacyProbeStatus.warn,
+      latencyMs: raw.latencyMs,
+      summary: '海外 IPv6 STUN 检测未完成（${raw.summary}）',
+    );
+  }
+
   Future<DnsLeakCheckResult> checkOverseasDns({
     required bool clientIpv6Enabled,
   }) async {
     final resolvedMap = <String, List<String>>{};
-    var fakeIpSeen = false;
+    var ipv4FakeIpSeen = false;
+    var ipv6FakeIpSeen = false;
     var unexpectedIpv6 = false;
-    var poisonedOrLoopback = false;
     var realPublicIpv4 = false;
-    var failedCount = 0;
+    var realPublicIpv6 = false;
+    var v4Loopback = false;
+    var v6Loopback = false;
+    var v4ResolvedDomains = 0;
+    var allFailedDomains = 0;
+
+    final useTypedLookup =
+        dnsLookupByType != null || identical(dnsLookup, defaultMyPlanDnsLookup);
 
     for (final domain in dnsCheckDomains) {
-      List<InternetAddress> addrs;
-      try {
-        addrs = await dnsLookup(domain);
-      } catch (_) {
-        failedCount++;
+      final v4Addrs = <InternetAddress>[];
+      final v6Addrs = <InternetAddress>[];
+      var v4Ok = false;
+      var v6Ok = false;
+
+      if (useTypedLookup) {
+        try {
+          final res = await _lookupByFamily(domain, InternetAddressType.IPv4);
+          v4Addrs.addAll(res);
+          v4Ok = res.isNotEmpty;
+        } catch (_) {
+          v4Ok = false;
+        }
+        try {
+          final res = await _lookupByFamily(domain, InternetAddressType.IPv6);
+          v6Addrs.addAll(res);
+          v6Ok = res.isNotEmpty;
+        } catch (_) {
+          v6Ok = false;
+        }
+      } else {
+        try {
+          final all = await dnsLookup(domain);
+          for (final addr in all) {
+            if (addr.type == InternetAddressType.IPv4) {
+              v4Addrs.add(addr);
+            } else if (addr.type == InternetAddressType.IPv6) {
+              v6Addrs.add(addr);
+            }
+          }
+          v4Ok = v4Addrs.isNotEmpty;
+          v6Ok = v6Addrs.isNotEmpty;
+        } catch (_) {
+          v4Ok = false;
+          v6Ok = false;
+        }
+      }
+
+      if (!v4Ok && !v6Ok) {
+        allFailedDomains++;
         resolvedMap[domain] = const [];
         continue;
       }
-      if (addrs.isEmpty) {
-        failedCount++;
-        resolvedMap[domain] = const [];
-        continue;
+
+      if (v4Ok) {
+        v4ResolvedDomains++;
       }
-      resolvedMap[domain] = List.unmodifiable([
-        for (final addr in addrs) addr.address,
-      ]);
-      for (final addr in addrs) {
+
+      final seenIps = <String>{};
+      final combinedIps = <String>[];
+      for (final addr in [...v4Addrs, ...v6Addrs]) {
+        if (seenIps.add(addr.address)) {
+          combinedIps.add(addr.address);
+        }
+      }
+      resolvedMap[domain] = List.unmodifiable(combinedIps);
+
+      for (final addr in v4Addrs) {
         if (_isLoopbackOrUnspecified(addr)) {
-          poisonedOrLoopback = true;
-        } else if (isMihomoFakeIpV4(addr) ||
-            (clientIpv6Enabled && isMihomoFakeIpV6(addr))) {
-          fakeIpSeen = true;
-        } else if (!clientIpv6Enabled && _isPublicUnicastIpv6(addr)) {
-          unexpectedIpv6 = true;
-        } else if (addr.type == InternetAddressType.IPv4) {
+          v4Loopback = true;
+        } else if (isMihomoFakeIpV4(addr)) {
+          ipv4FakeIpSeen = true;
+        } else {
           realPublicIpv4 = true;
+        }
+      }
+
+      for (final addr in v6Addrs) {
+        if (addr.isLoopback) {
+          v6Loopback = true;
+        } else if (_isLoopbackOrUnspecified(addr)) {
+          // Unspecified :: is commonly used to sinkhole AAAA queries safely.
+          if (clientIpv6Enabled) {
+            v6Loopback = true;
+          }
+        } else if (isMihomoFakeIpV6(addr)) {
+          ipv6FakeIpSeen = true;
+        } else if (_isPublicUnicastIpv6(addr)) {
+          realPublicIpv6 = true;
+          if (!clientIpv6Enabled) {
+            unexpectedIpv6 = true;
+          }
         }
       }
     }
 
+    final fakeIpSeen = ipv4FakeIpSeen || ipv6FakeIpSeen;
+    final ipv4Summary = _buildDnsIpv4Summary(
+      totalDomains: dnsCheckDomains.length,
+      v4ResolvedDomains: v4ResolvedDomains,
+      ipv4FakeIpDetected: ipv4FakeIpSeen,
+      realPublicIpv4Detected: realPublicIpv4,
+      v4Loopback: v4Loopback,
+    );
+    final ipv6Summary = _buildDnsIpv6Summary(
+      clientIpv6Enabled: clientIpv6Enabled,
+      ipv6FakeIpDetected: ipv6FakeIpSeen,
+      realPublicIpv6Detected: realPublicIpv6,
+      unexpectedIpv6Detected: unexpectedIpv6,
+      v6Loopback: v6Loopback,
+    );
+
+    DnsLeakCheckResult makeResult(PrivacyProbeStatus status, String summary) {
+      return DnsLeakCheckResult(
+        status: status,
+        domainsChecked: List.unmodifiable(dnsCheckDomains),
+        resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
+        fakeIpDetected: fakeIpSeen,
+        ipv4FakeIpDetected: ipv4FakeIpSeen,
+        ipv6FakeIpDetected: ipv6FakeIpSeen,
+        unexpectedIpv6Detected: unexpectedIpv6,
+        realPublicIpv4Detected: realPublicIpv4,
+        realPublicIpv6Detected: realPublicIpv6,
+        ipv4Summary: ipv4Summary,
+        ipv6Summary: ipv6Summary,
+        summary: summary,
+      );
+    }
+
     if (unexpectedIpv6) {
-      return DnsLeakCheckResult(
-        status: PrivacyProbeStatus.fail,
-        domainsChecked: List.unmodifiable(dnsCheckDomains),
-        resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
-        fakeIpDetected: fakeIpSeen,
-        unexpectedIpv6Detected: true,
-        summary: '检测到海外域名返回公网 AAAA IPv6 地址（客户端业务 IPv6 当前关闭）',
+      return makeResult(
+        PrivacyProbeStatus.fail,
+        '检测到海外域名返回公网 AAAA IPv6 地址，存在 IPv6 DNS 泄漏',
       );
     }
-    if (poisonedOrLoopback) {
-      return DnsLeakCheckResult(
-        status: PrivacyProbeStatus.warn,
-        domainsChecked: List.unmodifiable(dnsCheckDomains),
-        resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
-        fakeIpDetected: fakeIpSeen,
-        summary: '部分海外域名解析到回环或无效地址，可能受到本地 DNS 污染或拦截',
+    if (clientIpv6Enabled && realPublicIpv6) {
+      return makeResult(
+        PrivacyProbeStatus.warn,
+        '检测到海外域名 AAAA 绕过 Fake-IPv6 返回真实公网 IPv6，请核对 Fake-IPv6 配置',
       );
     }
-    if (failedCount == dnsCheckDomains.length) {
-      return DnsLeakCheckResult(
-        status: PrivacyProbeStatus.warn,
-        domainsChecked: List.unmodifiable(dnsCheckDomains),
-        resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
-        summary: '海外域名本地 DNS 探针均未能解析（可能处于离线或无路由状态）',
+    if (v4Loopback || v6Loopback) {
+      return makeResult(
+        PrivacyProbeStatus.warn,
+        '部分海外域名解析到回环或无效地址，可能受到本地 DNS 污染或拦截',
       );
     }
-    if (fakeIpSeen && !realPublicIpv4 && failedCount == 0) {
-      return DnsLeakCheckResult(
-        status: PrivacyProbeStatus.pass,
-        domainsChecked: List.unmodifiable(dnsCheckDomains),
-        resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
-        fakeIpDetected: true,
-        summary: '海外域名均命中 Fake-IP 接管（198.18.0.0/15），未走本地直连 DNS',
+    if (allFailedDomains == dnsCheckDomains.length) {
+      return makeResult(
+        PrivacyProbeStatus.warn,
+        '海外域名本地 DNS 探针均未能解析（可能处于离线或无路由状态）',
       );
     }
     if (realPublicIpv4) {
-      return DnsLeakCheckResult(
-        status: PrivacyProbeStatus.warn,
-        domainsChecked: List.unmodifiable(dnsCheckDomains),
-        resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
-        fakeIpDetected: fakeIpSeen,
-        summary: '检测到海外域名直接返回真实 IP（未使用 Fake-IP 接管，请确认当前代理内核已开启）',
+      return makeResult(
+        PrivacyProbeStatus.warn,
+        '检测到海外域名直接返回真实 IP（未使用 Fake-IP 接管，请确认当前代理内核已开启）',
       );
     }
-    return DnsLeakCheckResult(
-      status: PrivacyProbeStatus.warn,
-      domainsChecked: List.unmodifiable(dnsCheckDomains),
-      resolvedIpsByDomain: Map.unmodifiable(resolvedMap),
-      fakeIpDetected: fakeIpSeen,
-      summary: '部分海外域名解析未完成，建议核对服务端防泄漏审计',
+    if (clientIpv6Enabled &&
+        ipv6FakeIpSeen &&
+        ipv4FakeIpSeen &&
+        v4ResolvedDomains == dnsCheckDomains.length) {
+      return makeResult(
+        PrivacyProbeStatus.pass,
+        'IPv4 命中 Fake-IP、IPv6 命中 Fake-IPv6（fc00::/7），未走本地直连 DNS',
+      );
+    }
+    if (clientIpv6Enabled &&
+        ipv6FakeIpSeen &&
+        !realPublicIpv4 &&
+        v4ResolvedDomains == 0 &&
+        allFailedDomains == 0) {
+      return makeResult(
+        PrivacyProbeStatus.pass,
+        '海外域名 AAAA 均命中 Fake-IPv6（fc00::/7），未走本地直连 DNS',
+      );
+    }
+    if (ipv4FakeIpSeen &&
+        !realPublicIpv4 &&
+        v4ResolvedDomains == dnsCheckDomains.length) {
+      return makeResult(
+        PrivacyProbeStatus.pass,
+        clientIpv6Enabled
+            ? 'IPv4 命中 Fake-IP（198.18.0.0/15），未返回真实公网 AAAA'
+            : '海外域名均命中 Fake-IP 接管（198.18.0.0/15），未走本地直连 DNS',
+      );
+    }
+    return makeResult(
+      PrivacyProbeStatus.warn,
+      '部分海外域名解析未完成，建议核对服务端防泄漏审计',
     );
+  }
+
+  String _buildDnsIpv4Summary({
+    required int totalDomains,
+    required int v4ResolvedDomains,
+    required bool ipv4FakeIpDetected,
+    required bool realPublicIpv4Detected,
+    required bool v4Loopback,
+  }) {
+    if (realPublicIpv4Detected) {
+      return 'IPv4 A：返回真实公网 IP（绕过 Fake-IP）';
+    }
+    if (v4Loopback) {
+      return 'IPv4 A：返回回环或无效地址';
+    }
+    if (ipv4FakeIpDetected && v4ResolvedDomains == totalDomains) {
+      return 'IPv4 A：全部命中 Fake-IP（198.18.0.0/15）';
+    }
+    if (ipv4FakeIpDetected) {
+      return 'IPv4 A：部分命中 Fake-IP';
+    }
+    if (v4ResolvedDomains == 0) {
+      return 'IPv4 A：未解析到地址';
+    }
+    return 'IPv4 A：部分域名未解析';
+  }
+
+  String _buildDnsIpv6Summary({
+    required bool clientIpv6Enabled,
+    required bool ipv6FakeIpDetected,
+    required bool realPublicIpv6Detected,
+    required bool unexpectedIpv6Detected,
+    required bool v6Loopback,
+  }) {
+    if (!clientIpv6Enabled) {
+      if (unexpectedIpv6Detected) {
+        return 'IPv6 AAAA：返回公网 IPv6（存在 DNS 泄漏）';
+      }
+      if (v6Loopback) {
+        return 'IPv6 AAAA：返回回环地址';
+      }
+      return 'IPv6 AAAA：无公网地址（已隔离）';
+    }
+    if (realPublicIpv6Detected) {
+      return 'IPv6 AAAA：AAAA 绕过 Fake-IPv6 返回真实公网地址';
+    }
+    if (ipv6FakeIpDetected) {
+      return 'IPv6 AAAA：命中 Fake-IPv6（fc00::/7）';
+    }
+    if (v6Loopback) {
+      return 'IPv6 AAAA：返回回环地址';
+    }
+    return 'IPv6 AAAA：未返回地址';
   }
 
   String _buildReportSummary({
     required PrivacyProbeStatus overall,
     required StunProbeResult overseas,
+    StunProbeResult? overseasIpv6,
     required DnsLeakCheckResult dns,
     required MyPlanPrivacyAuditReport? serverAudit,
   }) {
     if (overall == PrivacyProbeStatus.fail) {
       if (overseas.status == PrivacyProbeStatus.fail) {
         return overseas.summary;
+      }
+      if (overseasIpv6 != null &&
+          overseasIpv6.status == PrivacyProbeStatus.fail) {
+        return overseasIpv6.summary;
       }
       if (dns.status == PrivacyProbeStatus.fail) {
         return dns.summary;
@@ -1071,6 +1708,10 @@ class MyPlanPrivacyProbeRunner {
       if (overseas.status == PrivacyProbeStatus.warn) {
         return overseas.summary;
       }
+      if (overseasIpv6 != null &&
+          overseasIpv6.status == PrivacyProbeStatus.warn) {
+        return overseasIpv6.summary;
+      }
       if (dns.status == PrivacyProbeStatus.warn) {
         return dns.summary;
       }
@@ -1079,7 +1720,7 @@ class MyPlanPrivacyProbeRunner {
       }
       return '存在告警项，建议检查明细';
     }
-    return '本地 DNS 与 UDP STUN 隐私检测均通过';
+    return '本地双栈 DNS 与 UDP STUN 隐私检测均通过';
   }
 }
 

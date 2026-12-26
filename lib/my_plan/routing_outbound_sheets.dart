@@ -55,6 +55,7 @@ String describeMyPlanOutboundChainSummary(
   required List<MyPlanNodeSummary> nodes,
   required List<MyPlanExternalNode> externalNodes,
   required MyPlanRoutingStrings strings,
+  List<MyPlanRoutingTreeNodeOption> nodeOptions = const [],
 }) {
   final entryName = () {
     if (profile.isExternalEntry) {
@@ -70,6 +71,22 @@ String describeMyPlanOutboundChainSummary(
         .where((item) => item.nodeId == profile.entryId)
         .firstOrNull;
     return managed?.name ?? profile.entryId;
+  }();
+
+  final transportSuffix = () {
+    if (!profile.isManagedEntry || profile.xhttpTransport == null) {
+      return '';
+    }
+    final caps = nodeOptions
+        .where((item) => item.nodeId == profile.entryId)
+        .firstOrNull
+        ?.xhttpCapabilities;
+    final label = formatMyPlanXhttpTransportSummary(
+      profile.xhttpTransport!,
+      capabilities: caps,
+      isZh: strings.isZh,
+    );
+    return label.isNotEmpty ? ' · $label' : '';
   }();
 
   final exitLabel = () {
@@ -104,7 +121,7 @@ String describeMyPlanOutboundChainSummary(
             : ' / 自动故障转移')
       : '';
 
-  return '$entryName -> $exitLabel$fallbackSuffix';
+  return '$entryName$transportSuffix -> $exitLabel$fallbackSuffix';
 }
 
 class MyPlanOutboundProfileEditResult {
@@ -158,6 +175,7 @@ class _MyPlanOutboundProfileSheetState
 
   bool get _isEditing => widget.initialProfile != null;
   final _transports = <String, MyPlanOutboundTransport>{};
+  final _xhttpTransports = <String, MyPlanXhttpTransport?>{};
 
   MyPlanRoutingTreeNodeOption? get _entryOption => _entryKind == 'managed'
       ? widget.tree.nodeOptions.where((n) => n.nodeId == _entryId).firstOrNull
@@ -166,6 +184,10 @@ class _MyPlanOutboundProfileSheetState
   MyPlanOutboundTransport get _transport => _entryKind == 'managed'
       ? _transports[_entryId] ?? followEntryPlan
       : followEntryPlan;
+
+  MyPlanXhttpTransport? get _xhttpTransport => _entryKind == 'managed'
+      ? _xhttpTransports[_entryId]
+      : null;
 
   List<MyPlanNodeSummary> get _effectiveNodes =>
       resolveEffectiveMyPlanNodes(widget.nodes, widget.tree);
@@ -270,7 +292,12 @@ class _MyPlanOutboundProfileSheetState
     if (initial != null) {
       _entryKind = initial.entryKind;
       _entryId = initial.entryId;
-      if (initial.isManagedEntry) _transports[_entryId] = initial.transport;
+      if (initial.isManagedEntry) {
+        _transports[_entryId] = initial.transport;
+        if (initial.xhttpTransport != null) {
+          _xhttpTransports[_entryId] = initial.xhttpTransport;
+        }
+      }
       _exitMode = initial.exitMode;
       _exitKind = initial.exitKind;
       _exitId = initial.exitId;
@@ -400,7 +427,18 @@ class _MyPlanOutboundProfileSheetState
     }
 
     final option = _entryOption;
-    if (option != null && option.entryPlans != null) {
+    final xhttpCaps = option?.xhttpCapabilities;
+    final usesOrthogonalXhttp = xhttpCaps != null && xhttpCaps.hasAnyXhttpDoor;
+    if (usesOrthogonalXhttp) {
+      final problem = xhttpCaps.validateXhttpTransport(
+        _xhttpTransport,
+        zh: strings.isZh,
+      );
+      if (problem != null) {
+        setState(() => _error = problem);
+        return;
+      }
+    } else if (option != null && option.entryPlans != null) {
       final plans = option.entryPlans!;
       final unavailable = plans.isEmpty ||
           (option.fixedPlanId.isNotEmpty && !plans.any((plan) => plan.id == option.fixedPlanId));
@@ -433,18 +471,25 @@ class _MyPlanOutboundProfileSheetState
         generateMyPlanOutboundProfileId(widget.tree.outboundProfiles);
 
     final original = widget.initialProfile;
+    final activeXhttpTransport = _entryKind == 'managed'
+        ? _xhttpTransport
+        : null;
     final transport = normalizeMyPlanOutboundDraftTransport(
-      protocol: original?.entryId == _entryId && _transport == followEntryPlan
+      protocol:
+          original?.entryId == _entryId &&
+              _transport == followEntryPlan &&
+              activeXhttpTransport == null
           ? original?.protocol
           : 'auto',
-      xhttpMode: original?.xhttpMode,
+      xhttpMode: activeXhttpTransport == null ? original?.xhttpMode : '',
     );
     final profile = MyPlanOutboundProfile(
       id: id,
       name: name,
       entryKind: _entryKind,
       entryId: _entryId,
-      transport: _transport,
+      transport: usesOrthogonalXhttp ? followEntryPlan : _transport,
+      xhttpTransport: activeXhttpTransport,
       protocol: _entryKind == 'managed' ? transport.protocol : '',
       xhttpMode: _entryKind == 'managed' ? transport.xhttpMode : '',
       exitMode: _exitMode,
@@ -658,7 +703,20 @@ class _MyPlanOutboundProfileSheetState
                   ),
             ],
           ),
-        if (option != null && option.entryPlans != null) ...[
+        if (option?.xhttpCapabilities case final caps?
+            when caps.hasAnyXhttpDoor) ...[
+          const SizedBox(height: 16),
+          OrthogonalXhttpTransportSection(
+            key: ValueKey('xhttp_caps_$_entryId'),
+            capabilities: caps,
+            advanced: widget.advanced,
+            value: _xhttpTransport,
+            onChanged: (value) => setState(() {
+              _xhttpTransports[_entryId] = value;
+              _error = null;
+            }),
+          ),
+        ] else if (option != null && option.entryPlans != null) ...[
           const SizedBox(height: 16),
           OutboundTransportSection(
             key: ValueKey(_entryId),

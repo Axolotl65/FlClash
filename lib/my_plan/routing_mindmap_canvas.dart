@@ -1419,6 +1419,7 @@ class _MyPlanRoutingMindmapCanvasState
       nodes: effectiveNodes,
       externalNodes: widget.tree.externalNodes,
       strings: strings,
+      nodeOptions: widget.tree.nodeOptions,
     );
     String telemetryText = '';
     Widget? telemetryWidget;

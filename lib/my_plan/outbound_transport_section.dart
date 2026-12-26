@@ -459,3 +459,358 @@ class OutboundTransportSection extends StatelessWidget {
     ];
   }
 }
+
+class OrthogonalXhttpTransportSection extends StatelessWidget {
+  const OrthogonalXhttpTransportSection({
+    super.key,
+    required this.capabilities,
+    required this.advanced,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final MyPlanNodeXhttpCapabilities capabilities;
+  final bool advanced;
+  final MyPlanXhttpTransport? value;
+  final ValueChanged<MyPlanXhttpTransport> onChanged;
+
+  String _simplePresetValue(List<String> options) {
+    final current = value;
+    if (current == null || current.preset == 'auto') return 'auto';
+    if (!current.isCustom) {
+      return options.contains(current.preset) ? current.preset : 'auto';
+    }
+    if (current.split || current.uplink?.kind == 'relay_node') {
+      return options.contains('relay') ? 'relay' : 'auto';
+    }
+    final kind = (current.downlink ?? current.uplink)?.kind ?? '';
+    if (kind == 'cf') {
+      return options.contains('relay') ? 'relay' : 'auto';
+    }
+    return options.contains('direct') ? 'direct' : 'auto';
+  }
+
+  String _encodeUplink(MyPlanXhttpTransportEndpoint endpoint) =>
+      endpoint.kind == 'relay_node'
+      ? 'relay:${endpoint.relayNodeId}'
+      : 'door:${endpoint.kind}';
+
+  MyPlanXhttpTransportEndpoint _decodeUplink(
+    String encoded,
+    MyPlanXhttpTransportEndpoint previous,
+  ) {
+    if (encoded.startsWith('relay:')) {
+      final relayId = encoded.substring(6);
+      return MyPlanXhttpTransportEndpoint(
+        kind: 'relay_node',
+        relayNodeId: relayId,
+        alpn: 'h2',
+      );
+    }
+    final kind = encoded.startsWith('door:')
+        ? encoded.substring(5)
+        : capabilities.defaultSingleEndpoint.kind;
+    final nextAlpn = kind == 'direct_reality'
+        ? 'h2'
+        : (previous.locksToH2 ? 'auto' : previous.effectiveAlpn);
+    return MyPlanXhttpTransportEndpoint(kind: kind, alpn: nextAlpn);
+  }
+
+  MyPlanXhttpTransportEndpoint _switchDoor(
+    String kind,
+    MyPlanXhttpTransportEndpoint previous,
+  ) {
+    final nextAlpn = kind == 'direct_reality'
+        ? 'h2'
+        : (previous.locksToH2 ? 'auto' : previous.effectiveAlpn);
+    return MyPlanXhttpTransportEndpoint(kind: kind, alpn: nextAlpn);
+  }
+
+  Widget _buildAlpnRow(
+    BuildContext context, {
+    required bool zh,
+    required String keyPrefix,
+    required String title,
+    required MyPlanXhttpTransportEndpoint endpoint,
+    required bool compactLabels,
+    required ValueChanged<String> onAlpnChanged,
+  }) {
+    final colorScheme = context.colorScheme;
+    if (endpoint.locksToH2) {
+      final caption = endpoint.kind == 'relay_node'
+          ? (zh ? '中转入口仅支持 H2' : 'Relay uplink supports H2 only')
+          : (zh ? 'REALITY 仅支持 H2' : 'REALITY supports H2 only');
+      return ListItem(
+        key: Key('${keyPrefix}_locked'),
+        title: Text(title),
+        subtitle: Text(
+          caption,
+          style: AppTextStyle.caption1
+              .of(context)
+              .copyWith(color: colorScheme.onSurfaceVariant),
+        ),
+        trailing: Text(
+          compactLabels ? 'H2' : 'HTTP/2',
+          style: AppTextStyle.callout
+              .of(context)
+              .copyWith(color: colorScheme.onSurfaceVariant),
+        ),
+      );
+    }
+    return ListItem<String>.options(
+      key: Key(keyPrefix),
+      title: Text(title),
+      options: kMyPlanXhttpAlpns,
+      value: endpoint.effectiveAlpn,
+      textBuilder: (alpn) => compactLabels
+          ? formatMyPlanXhttpAlpnShortLabel(alpn, isZh: zh)
+          : formatMyPlanXhttpAlpnOptionLabel(alpn, isZh: zh),
+      onChanged: onAlpnChanged,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = myPlanRoutingStrings(context).isZh;
+    final title = zh ? '连接方式' : 'Connection mode';
+    final doors = capabilities.availableDownlinkKinds;
+
+    if (!advanced) {
+      final options = <String>[
+        'auto',
+        if (capabilities.hasDirectDoor) 'direct',
+        if (capabilities.hasRelayOption) 'relay',
+      ];
+      return generateSection(
+        items: [
+          ListItem<String>.options(
+            key: const Key('xhttp_transport_preset'),
+            title: Text(title),
+            options: options,
+            value: _simplePresetValue(options),
+            textBuilder: (preset) =>
+                formatMyPlanXhttpPresetLabel(preset, isZh: zh),
+            onChanged: (preset) =>
+                onChanged(MyPlanXhttpTransport.preset(preset)),
+          ),
+        ],
+      );
+    }
+
+    final current = value ?? MyPlanXhttpTransport.preset('auto');
+    final presetOptions = <String>[
+      'auto',
+      if (capabilities.hasDirectDoor) 'direct',
+      if (capabilities.hasRelayOption) 'relay',
+      'custom',
+    ];
+    final activePreset = presetOptions.contains(current.preset)
+        ? current.preset
+        : 'auto';
+
+    final splitEnabled = current.isCustom && current.split;
+    final singleEndpoint =
+        current.downlink ??
+        current.uplink ??
+        capabilities.defaultSingleEndpoint;
+    final splitUplink =
+        current.uplink ?? capabilities.defaultSplitUplinkEndpoint;
+    final splitDownlink =
+        (current.downlink != null && current.downlink!.kind != 'relay_node')
+        ? current.downlink!
+        : (current.uplink != null && current.uplink!.kind != 'relay_node'
+              ? current.uplink!
+              : capabilities.defaultSingleEndpoint);
+
+    final doorOptions = <String>[
+      ...doors,
+      if (!doors.contains(singleEndpoint.kind) &&
+          singleEndpoint.kind != 'relay_node')
+        singleEndpoint.kind,
+    ];
+    final downlinkOptions = <String>[
+      ...doors,
+      if (!doors.contains(splitDownlink.kind)) splitDownlink.kind,
+    ];
+    final uplinkOptions = <String>[
+      for (final relay in capabilities.availableRelayUplinks)
+        'relay:${relay.nodeId}',
+      for (final door in doors) 'door:$door',
+    ];
+    final currentUplinkValue = _encodeUplink(splitUplink);
+    if (!uplinkOptions.contains(currentUplinkValue)) {
+      uplinkOptions.add(currentUplinkValue);
+    }
+
+    String uplinkLabel(String encoded) {
+      if (encoded.startsWith('relay:')) {
+        final relayId = encoded.substring(6);
+        final relay = capabilities.relayUplinkById(relayId);
+        if (relay == null) {
+          return '$relayId (${zh ? '不可用' : 'Unavailable'})';
+        }
+        return relay.l4Ready
+            ? relay.name
+            : '${relay.name} (${zh ? 'L4 未就绪' : 'L4 not ready'})';
+      }
+      if (encoded.startsWith('door:')) {
+        return formatMyPlanXhttpDoorLabel(encoded.substring(5), isZh: zh);
+      }
+      return encoded;
+    }
+
+    return generateSection(
+      items: [
+        ListItem<String>.options(
+          key: const Key('xhttp_transport_preset'),
+          title: Text(title),
+          options: presetOptions,
+          value: activePreset,
+          textBuilder: (preset) =>
+              formatMyPlanXhttpPresetLabel(preset, isZh: zh),
+          onChanged: (preset) {
+            if (preset == 'custom') {
+              final base = capabilities.defaultSingleEndpoint;
+              onChanged(
+                MyPlanXhttpTransport.single(
+                  kind: base.kind,
+                  alpn: base.effectiveAlpn,
+                ),
+              );
+            } else {
+              onChanged(MyPlanXhttpTransport.preset(preset));
+            }
+          },
+        ),
+        if (current.isCustom) ...[
+          ListItem.toggle(
+            key: const Key('xhttp_transport_split_toggle'),
+            title: Text(zh ? '开启上下行分离 (Split)' : 'Split upload / download'),
+            value: splitEnabled,
+            onChanged: (enabled) {
+              if (!enabled) {
+                final next = capabilities.supportsDoorKind(splitDownlink.kind)
+                    ? splitDownlink
+                    : capabilities.defaultSingleEndpoint;
+                onChanged(
+                  MyPlanXhttpTransport.single(
+                    kind: next.kind,
+                    alpn: next.effectiveAlpn,
+                  ),
+                );
+              } else {
+                final up = capabilities.defaultSplitUplinkEndpoint;
+                final down = capabilities.supportsDoorKind(singleEndpoint.kind)
+                    ? singleEndpoint
+                    : capabilities.defaultSingleEndpoint;
+                onChanged(
+                  MyPlanXhttpTransport.split(
+                    uplink: up,
+                    downlink: down,
+                  ),
+                );
+              }
+            },
+          ),
+          if (!splitEnabled) ...[
+            ListItem<String>.options(
+              key: const Key('xhttp_transport_channel'),
+              title: Text(zh ? '通道' : 'Channel'),
+              options: doorOptions,
+              value: singleEndpoint.kind,
+              textBuilder: (kind) => capabilities.supportsDoorKind(kind)
+                  ? formatMyPlanXhttpDoorLabel(kind, isZh: zh)
+                  : '${formatMyPlanXhttpDoorLabel(kind, isZh: zh)} (${zh ? '不可用' : 'Unavailable'})',
+              onChanged: (kind) {
+                final next = _switchDoor(kind, singleEndpoint);
+                onChanged(
+                  MyPlanXhttpTransport.single(
+                    kind: next.kind,
+                    alpn: next.effectiveAlpn,
+                  ),
+                );
+              },
+            ),
+            _buildAlpnRow(
+              context,
+              zh: zh,
+              keyPrefix: 'xhttp_transport_alpn',
+              title: zh ? '传输层' : 'Transport layer',
+              endpoint: singleEndpoint,
+              compactLabels: false,
+              onAlpnChanged: (alpn) => onChanged(
+                MyPlanXhttpTransport.single(
+                  kind: singleEndpoint.kind,
+                  alpn: alpn,
+                ),
+              ),
+            ),
+          ] else ...[
+            ListItem<String>.options(
+              key: const Key('xhttp_transport_uplink'),
+              title: Text(zh ? '上行入口' : 'Uplink entry'),
+              options: uplinkOptions,
+              value: currentUplinkValue,
+              textBuilder: uplinkLabel,
+              onChanged: (encoded) {
+                final nextUp = _decodeUplink(encoded, splitUplink);
+                onChanged(
+                  MyPlanXhttpTransport.split(
+                    uplink: nextUp,
+                    downlink: splitDownlink,
+                  ),
+                );
+              },
+            ),
+            _buildAlpnRow(
+              context,
+              zh: zh,
+              keyPrefix: 'xhttp_transport_uplink_alpn',
+              title: zh ? '上行传输层' : 'Uplink transport',
+              endpoint: splitUplink,
+              compactLabels: true,
+              onAlpnChanged: (alpn) => onChanged(
+                MyPlanXhttpTransport.split(
+                  uplink: splitUplink.copyWith(alpn: alpn),
+                  downlink: splitDownlink,
+                ),
+              ),
+            ),
+            ListItem<String>.options(
+              key: const Key('xhttp_transport_downlink'),
+              title: Text(zh ? '下行出口' : 'Downlink exit'),
+              options: downlinkOptions,
+              value: splitDownlink.kind,
+              textBuilder: (kind) => capabilities.supportsDoorKind(kind)
+                  ? formatMyPlanXhttpDoorLabel(kind, isZh: zh)
+                  : '${formatMyPlanXhttpDoorLabel(kind, isZh: zh)} (${zh ? '不可用' : 'Unavailable'})',
+              onChanged: (kind) {
+                final nextDown = _switchDoor(kind, splitDownlink);
+                onChanged(
+                  MyPlanXhttpTransport.split(
+                    uplink: splitUplink,
+                    downlink: nextDown,
+                  ),
+                );
+              },
+            ),
+            _buildAlpnRow(
+              context,
+              zh: zh,
+              keyPrefix: 'xhttp_transport_downlink_alpn',
+              title: zh ? '下行传输层' : 'Downlink transport',
+              endpoint: splitDownlink,
+              compactLabels: true,
+              onAlpnChanged: (alpn) => onChanged(
+                MyPlanXhttpTransport.split(
+                  uplink: splitUplink,
+                  downlink: splitDownlink.copyWith(alpn: alpn),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+}

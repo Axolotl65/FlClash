@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import 'outbound_transport.dart';
 import 'routing_sync.dart';
 
 String formatMyPlanSceneLabel(String sceneKey) {
@@ -52,6 +53,84 @@ String formatMyPlanXhttpModeLabel(String mode, {bool isZh = true}) {
     'remote_host' => isZh ? '分离前门' : 'Split Front',
     _ => isZh ? '跟随节点默认' : 'Node Default',
   };
+}
+
+String formatMyPlanXhttpPresetLabel(String preset, {bool isZh = true}) {
+  return switch (preset.trim().toLowerCase()) {
+    'direct' => isZh ? '直连' : 'Direct',
+    'relay' => isZh ? '中转' : 'Relay',
+    'custom' => isZh ? '自定义' : 'Custom',
+    _ => isZh ? '自动推荐' : 'Recommended',
+  };
+}
+
+String formatMyPlanXhttpDoorLabel(String kind, {bool isZh = true}) {
+  return switch (kind.trim().toLowerCase()) {
+    'direct_reality' => isZh ? '直连 REALITY' : 'Direct REALITY',
+    'direct_tls' => isZh ? '直连 TLS' : 'Direct TLS',
+    'cf' => isZh ? 'Cloudflare 优选' : 'Cloudflare',
+    _ => kind,
+  };
+}
+
+String formatMyPlanXhttpAlpnShortLabel(String alpn, {bool isZh = true}) {
+  return switch (alpn.trim().toLowerCase()) {
+    'h2' => 'H2',
+    'h3' => 'H3',
+    _ => isZh ? '自动' : 'Auto',
+  };
+}
+
+String formatMyPlanXhttpAlpnOptionLabel(String alpn, {bool isZh = true}) {
+  return switch (alpn.trim().toLowerCase()) {
+    'h2' => 'HTTP/2',
+    'h3' => 'HTTP/3 (QUIC)',
+    _ => isZh ? '自动（优先 H3）' : 'Auto (H3 first)',
+  };
+}
+
+String formatMyPlanXhttpTransportSummary(
+  MyPlanXhttpTransport transport, {
+  MyPlanNodeXhttpCapabilities? capabilities,
+  bool isZh = true,
+}) {
+  if (!transport.isCustom) {
+    return formatMyPlanXhttpPresetLabel(transport.preset, isZh: isZh);
+  }
+  String formatEndpoint(
+    MyPlanXhttpTransportEndpoint endpoint, {
+    required bool isUplink,
+  }) {
+    if (isUplink && endpoint.kind == 'relay_node') {
+      final relay = capabilities?.relayUplinkById(endpoint.relayNodeId);
+      final name = relay?.name ?? endpoint.relayNodeId;
+      final label = name.isNotEmpty
+          ? name
+          : (isZh ? '中转节点' : 'Relay');
+      return isZh ? '$label 上行' : '$label up';
+    }
+    final door = formatMyPlanXhttpDoorLabel(endpoint.kind, isZh: isZh);
+    final alpn = formatMyPlanXhttpAlpnShortLabel(
+      endpoint.effectiveAlpn,
+      isZh: isZh,
+    );
+    return '$door ($alpn)';
+  }
+
+  if (!transport.split) {
+    final endpoint = transport.downlink ?? transport.uplink;
+    if (endpoint == null) {
+      return isZh ? '自定义' : 'Custom';
+    }
+    return formatEndpoint(endpoint, isUplink: false);
+  }
+
+  final parts = <String>[
+    if (transport.uplink case final up?) formatEndpoint(up, isUplink: true),
+    if (transport.downlink case final down?)
+      formatEndpoint(down, isUplink: false),
+  ];
+  return parts.isEmpty ? (isZh ? '自定义' : 'Custom') : parts.join(' · ');
 }
 
 String formatMyPlanExitModeLabel(String exitMode) {
@@ -311,13 +390,16 @@ class MyPlanRoutingStrings {
       : 'No probe run yet. Run Check Now to inspect DNS and STUN isolation.';
 
   String get privacyProbeDomesticStunTitle =>
-      isZh ? '国内 STUN' : 'Domestic STUN';
+      isZh ? '国内 STUN（IPv4 对照）' : 'Domestic STUN (IPv4)';
 
   String get privacyProbeOverseasStunTitle =>
-      isZh ? '海外 STUN' : 'Overseas STUN';
+      isZh ? '海外 STUN（IPv4）' : 'Overseas STUN (IPv4)';
+
+  String get privacyProbeOverseasIpv6StunTitle =>
+      isZh ? '海外 STUN（IPv6）' : 'Overseas STUN (IPv6)';
 
   String get privacyProbeDnsTitle =>
-      isZh ? '海外域名 DNS' : 'Overseas DNS';
+      isZh ? '海外域名 DNS（IPv4 / IPv6）' : 'Overseas DNS (IPv4 / IPv6)';
 
   String get privacyProbeServerAuditTitle =>
       isZh ? '云端订阅审计' : 'Cloud Audit';

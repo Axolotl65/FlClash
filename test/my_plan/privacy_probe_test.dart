@@ -421,6 +421,440 @@ void main() {
       expect(report.dnsLeakCheck.status, PrivacyProbeStatus.fail);
       expect(report.status, PrivacyProbeStatus.fail);
     });
+
+    test('falls back to secondary domestic STUN host when primary fails', () async {
+      final runner = MyPlanPrivacyProbeRunner(
+        transactionIdGenerator: () => fixedTxn,
+        dnsLookupByType: (host, type) async {
+          if (type != InternetAddressType.IPv4) {
+            return const [];
+          }
+          if (host == defaultDomesticStunHost) {
+            throw const SocketException('primary unreachable');
+          }
+          if (host == 'stun.chat.bilibili.com') {
+            return [InternetAddress('192.0.2.102')];
+          }
+          if (host == defaultOverseasStunHost) {
+            return [InternetAddress('192.0.2.200')];
+          }
+          return [InternetAddress('198.18.0.30')];
+        },
+        udpExchange: (addr, port, req, _) async {
+          final txn = req.sublist(8, 20);
+          final ip = addr.address == '192.0.2.102'
+              ? '203.0.113.9'
+              : '198.51.100.77';
+          return _buildStunResponse(
+            txnId: txn,
+            attributes: [
+              (
+                type: stunAttrXorMappedAddress,
+                value: _encodeXorMappedIpv4(InternetAddress(ip), 3478),
+              ),
+            ],
+          );
+        },
+      );
+
+      final report = await runner.runProbe(
+        stunPolicy: 'cn_direct_else_proxy',
+        clientIpv6Enabled: false,
+      );
+      expect(report.domesticStun.outcome, StunEndpointOutcome.reachable);
+      expect(report.domesticStun.host, 'stun.chat.bilibili.com');
+      expect(report.domesticStun.mappedIp, '203.0.113.9');
+      expect(report.domesticStun.status, PrivacyProbeStatus.pass);
+      expect(report.domesticStun.summary, contains('stun.chat.bilibili.com'));
+      expect(report.overseasStun.status, PrivacyProbeStatus.pass);
+      expect(report.status, PrivacyProbeStatus.pass);
+    });
+
+    test('handles unreachable domestic STUN gracefully while still flagging direct_all', () async {
+      final runner = MyPlanPrivacyProbeRunner(
+        transactionIdGenerator: () => fixedTxn,
+        dnsLookupByType: (host, type) async {
+          if (type != InternetAddressType.IPv4) {
+            return const [];
+          }
+          if (host == defaultDomesticStunHost ||
+              defaultDomesticStunFallbackHosts.contains(host)) {
+            return const [];
+          }
+          if (host == defaultOverseasStunHost) {
+            return [InternetAddress('192.0.2.200')];
+          }
+          return [InternetAddress('198.18.0.31')];
+        },
+        udpExchange: (addr, port, req, _) async => _buildStunResponse(
+          txnId: req.sublist(8, 20),
+          attributes: [
+            (
+              type: stunAttrXorMappedAddress,
+              value: _encodeXorMappedIpv4(
+                InternetAddress('198.51.100.77'),
+                3478,
+              ),
+            ),
+          ],
+        ),
+      );
+
+      final proxyReport = await runner.runProbe(
+        stunPolicy: 'cn_direct_else_proxy',
+        clientIpv6Enabled: false,
+      );
+      expect(proxyReport.domesticStun.mappedIp, isNull);
+      expect(proxyReport.domesticStun.summary, contains('跳过本机 IPv4 同源比对'));
+      expect(proxyReport.overseasStun.status, PrivacyProbeStatus.warn);
+
+      final directReport = await runner.runProbe(
+        stunPolicy: 'direct_all',
+        clientIpv6Enabled: false,
+      );
+      expect(directReport.overseasStun.status, PrivacyProbeStatus.warn);
+      expect(directReport.overseasStun.summary, contains('direct_all'));
+    });
+
+    test('fails when overseas IPv6 STUN returns public IPv6 while clientIpv6Enabled is false', () async {
+      final runner = MyPlanPrivacyProbeRunner(
+        transactionIdGenerator: () => fixedTxn,
+        localIpv6Addresses: () async => const [],
+        dnsLookupByType: (host, type) async {
+          if (host == defaultDomesticStunHost &&
+              type == InternetAddressType.IPv4) {
+            return [InternetAddress('192.0.2.101')];
+          }
+          if (host == defaultOverseasStunHost) {
+            return type == InternetAddressType.IPv6
+                ? [InternetAddress('2001:db8:cafe::1')]
+                : [InternetAddress('192.0.2.200')];
+          }
+          if (type == InternetAddressType.IPv4) {
+            return [InternetAddress('198.18.0.10')];
+          }
+          return const [];
+        },
+        udpExchange: (addr, port, req, _) async {
+          final txn = req.sublist(8, 20);
+          if (addr.type == InternetAddressType.IPv6) {
+            return _buildStunResponse(
+              txnId: txn,
+              attributes: [
+                (
+                  type: stunAttrXorMappedAddress,
+                  value: _encodeXorMappedIpv6(
+                    InternetAddress('2001:db8:aaaa:bbbb::42'),
+                    45000,
+                    txn,
+                  ),
+                ),
+              ],
+            );
+          }
+          final ip = addr.address == '192.0.2.101'
+              ? '203.0.113.9'
+              : '198.51.100.77';
+          return _buildStunResponse(
+            txnId: txn,
+            attributes: [
+              (
+                type: stunAttrXorMappedAddress,
+                value: _encodeXorMappedIpv4(InternetAddress(ip), 3478),
+              ),
+            ],
+          );
+        },
+      );
+
+      final report = await runner.runProbe(
+        stunPolicy: 'cn_direct_else_proxy',
+        clientIpv6Enabled: false,
+      );
+      expect(report.overseasIpv6Stun, isNotNull);
+      expect(report.overseasIpv6Stun!.status, PrivacyProbeStatus.fail);
+      expect(
+        report.overseasIpv6Stun!.summary,
+        contains('客户端 IPv6 已关闭，但海外 IPv6 STUN 仍返回公网地址'),
+      );
+      expect(report.overseasIpv6Stun!.summary, contains('2001:db8:aaaa:bbbb::42'));
+      expect(report.status, PrivacyProbeStatus.fail);
+    });
+
+    test('fails IPv6 STUN on macOS-style /64 prefix match against local global unicast IPv6', () async {
+      final runner = MyPlanPrivacyProbeRunner(
+        transactionIdGenerator: () => fixedTxn,
+        localIpv6Addresses: () async => [
+          // Non-global addresses must be ignored.
+          InternetAddress('fe80::1234'),
+          InternetAddress('::1'),
+          InternetAddress('fd00::1'),
+          InternetAddress('ff02::1'),
+          // Local global unicast IPv6 with privacy-rotated lower 64 bits.
+          InternetAddress('2001:db8:1234:5678:aaaa:bbbb:cccc:1111'),
+        ],
+        dnsLookupByType: (host, type) async {
+          if (host == defaultDomesticStunHost ||
+              defaultDomesticStunFallbackHosts.contains(host)) {
+            return type == InternetAddressType.IPv4 &&
+                    host == defaultDomesticStunHost
+                ? [InternetAddress('192.0.2.101')]
+                : const [];
+          }
+          if (host == defaultOverseasStunHost) {
+            return type == InternetAddressType.IPv6
+                ? [InternetAddress('2001:db8:cafe::1')]
+                : [InternetAddress('192.0.2.200')];
+          }
+          return type == InternetAddressType.IPv4
+              ? [InternetAddress('198.18.0.10')]
+              : [InternetAddress('fdfe:dcba:9876::1')];
+        },
+        udpExchange: (addr, port, req, _) async {
+          final txn = req.sublist(8, 20);
+          if (addr.type == InternetAddressType.IPv6) {
+            // Same /64 prefix, different interface identifier (RFC 4941).
+            return _buildStunResponse(
+              txnId: txn,
+              attributes: [
+                (
+                  type: stunAttrXorMappedAddress,
+                  value: _encodeXorMappedIpv6(
+                    InternetAddress('2001:db8:1234:5678:9999:8888:7777:2222'),
+                    45001,
+                    txn,
+                  ),
+                ),
+              ],
+            );
+          }
+          final ip = addr.address == '192.0.2.101'
+              ? '203.0.113.9'
+              : '198.51.100.77';
+          return _buildStunResponse(
+            txnId: txn,
+            attributes: [
+              (
+                type: stunAttrXorMappedAddress,
+                value: _encodeXorMappedIpv4(InternetAddress(ip), 3478),
+              ),
+            ],
+          );
+        },
+      );
+
+      final report = await runner.runProbe(
+        stunPolicy: 'cn_direct_else_proxy',
+        clientIpv6Enabled: true,
+      );
+      expect(report.overseasIpv6Stun!.status, PrivacyProbeStatus.fail);
+      expect(
+        report.overseasIpv6Stun!.summary,
+        contains('同前缀 /64'),
+      );
+      expect(report.status, PrivacyProbeStatus.fail);
+    });
+
+    test('passes IPv6 STUN when overseas mapped IPv6 uses a different /64 prefix', () async {
+      final runner = MyPlanPrivacyProbeRunner(
+        transactionIdGenerator: () => fixedTxn,
+        localIpv6Addresses: () async => [
+          InternetAddress('2001:db8:1234:5678::1111'),
+        ],
+        dnsLookupByType: (host, type) async {
+          if (host == defaultDomesticStunHost ||
+              defaultDomesticStunFallbackHosts.contains(host)) {
+            return type == InternetAddressType.IPv4 &&
+                    host == defaultDomesticStunHost
+                ? [InternetAddress('192.0.2.101')]
+                : const [];
+          }
+          if (host == defaultOverseasStunHost) {
+            return type == InternetAddressType.IPv6
+                ? [InternetAddress('2001:db8:cafe::1')]
+                : [InternetAddress('192.0.2.200')];
+          }
+          return type == InternetAddressType.IPv4
+              ? [InternetAddress('198.18.0.10')]
+              : [InternetAddress('fdfe:dcba:9876::1')];
+        },
+        udpExchange: (addr, port, req, _) async {
+          final txn = req.sublist(8, 20);
+          if (addr.type == InternetAddressType.IPv6) {
+            return _buildStunResponse(
+              txnId: txn,
+              attributes: [
+                (
+                  type: stunAttrXorMappedAddress,
+                  value: _encodeXorMappedIpv6(
+                    InternetAddress('2001:db8:ffff:9999::77'),
+                    45002,
+                    txn,
+                  ),
+                ),
+              ],
+            );
+          }
+          final ip = addr.address == '192.0.2.101'
+              ? '203.0.113.9'
+              : '198.51.100.77';
+          return _buildStunResponse(
+            txnId: txn,
+            attributes: [
+              (
+                type: stunAttrXorMappedAddress,
+                value: _encodeXorMappedIpv4(InternetAddress(ip), 3478),
+              ),
+            ],
+          );
+        },
+      );
+
+      final report = await runner.runProbe(
+        stunPolicy: 'cn_direct_else_proxy',
+        clientIpv6Enabled: true,
+      );
+      expect(report.overseasIpv6Stun!.status, PrivacyProbeStatus.pass);
+      expect(report.overseasIpv6Stun!.summary, contains('代理出口'));
+      expect(report.dnsLeakCheck.ipv4FakeIpDetected, isTrue);
+      expect(report.dnsLeakCheck.ipv6FakeIpDetected, isTrue);
+      expect(report.dnsLeakCheck.status, PrivacyProbeStatus.pass);
+      expect(report.status, PrivacyProbeStatus.pass);
+    });
+
+    test('evaluates dual-stack DNS A/AAAA for IPv6-off leak, IPv6-on Fake-IPv6, and IPv6-on bypass', () async {
+      MyPlanPrivacyProbeRunner buildDnsRunner(
+        List<InternetAddress> Function(String host, InternetAddressType type)
+        lookup,
+      ) {
+        return MyPlanPrivacyProbeRunner(
+          transactionIdGenerator: () => fixedTxn,
+          dnsLookupByType: (host, type) async => lookup(host, type),
+          udpExchange: (_, _, _, _) async => null,
+        );
+      }
+
+      // IPv6 off + real AAAA -> fail.
+      final ipv6OffLeak = await buildDnsRunner(
+        (host, type) => type == InternetAddressType.IPv4
+            ? [InternetAddress('198.18.0.10')]
+            : [InternetAddress('2001:db8:4005:80b::2004')],
+      ).checkOverseasDns(clientIpv6Enabled: false);
+      expect(ipv6OffLeak.status, PrivacyProbeStatus.fail);
+      expect(ipv6OffLeak.unexpectedIpv6Detected, isTrue);
+      expect(ipv6OffLeak.realPublicIpv6Detected, isTrue);
+      expect(ipv6OffLeak.ipv4FakeIpDetected, isTrue);
+
+      // IPv6 on + Fake-IPv6 (fdfe:dcba:9876::1) -> pass.
+      final ipv6OnFake = await buildDnsRunner(
+        (host, type) => type == InternetAddressType.IPv4
+            ? [InternetAddress('198.18.0.10')]
+            : [InternetAddress('fdfe:dcba:9876::1')],
+      ).checkOverseasDns(clientIpv6Enabled: true);
+      expect(ipv6OnFake.status, PrivacyProbeStatus.pass);
+      expect(ipv6OnFake.ipv4FakeIpDetected, isTrue);
+      expect(ipv6OnFake.ipv6FakeIpDetected, isTrue);
+      expect(ipv6OnFake.realPublicIpv6Detected, isFalse);
+
+      // IPv6 on + real AAAA -> warn mentioning AAAA bypass.
+      final ipv6OnBypass = await buildDnsRunner(
+        (host, type) => type == InternetAddressType.IPv4
+            ? [InternetAddress('198.18.0.10')]
+            : [InternetAddress('2001:db8:4005:80b::2004')],
+      ).checkOverseasDns(clientIpv6Enabled: true);
+      expect(ipv6OnBypass.status, PrivacyProbeStatus.warn);
+      expect(ipv6OnBypass.realPublicIpv6Detected, isTrue);
+      expect(ipv6OnBypass.ipv6FakeIpDetected, isFalse);
+      expect(ipv6OnBypass.summary, contains('AAAA 绕过 Fake-IPv6'));
+    });
+
+    test('round-trips LocalPrivacyProbeReport JSON and keeps v1 backward compatibility', () {
+      // Legacy v1 JSON payload without overseas_ipv6_stun or dual-stack DNS flags.
+      final legacyJson = <String, Object?>{
+        'status': 'pass',
+        'checked_at': '2026-12-01T00:00:00.000Z',
+        'stun_policy': 'cn_direct_else_proxy',
+        'client_ipv6_enabled': false,
+        'domestic_stun': {
+          'label': 'domestic',
+          'host': 'stun.miwifi.com',
+          'port': 3478,
+          'resolved_ips': ['192.0.2.10'],
+          'outcome': 'reachable',
+          'status': 'pass',
+          'mapped_ip': '203.0.113.9',
+          'summary': 'ok',
+        },
+        'overseas_stun': {
+          'label': 'overseas',
+          'host': 'stun.cloudflare.com',
+          'port': 3478,
+          'resolved_ips': ['192.0.2.20'],
+          'outcome': 'reachable',
+          'status': 'pass',
+          'mapped_ip': '198.51.100.77',
+          'summary': 'ok',
+        },
+        'dns_leak_check': {
+          'status': 'pass',
+          'domains_checked': ['www.google.com'],
+          'resolved_ips_by_domain': {
+            'www.google.com': ['198.18.0.10'],
+          },
+          'fake_ip_detected': true,
+          'unexpected_ipv6_detected': false,
+          'summary': 'ok',
+        },
+        'summary': 'ok',
+      };
+      final legacyReport = LocalPrivacyProbeReport.fromJson(legacyJson);
+      expect(legacyReport.overseasIpv6Stun, isNull);
+      expect(legacyReport.dnsLeakCheck.fakeIpDetected, isTrue);
+      expect(legacyReport.dnsLeakCheck.ipv4FakeIpDetected, isFalse);
+      expect(legacyReport.dnsLeakCheck.ipv6FakeIpDetected, isFalse);
+
+      // New dual-stack JSON round-trip.
+      final modernReport = LocalPrivacyProbeReport(
+        status: PrivacyProbeStatus.pass,
+        checkedAt: DateTime.utc(2026, 12, 2, 12, 0),
+        stunPolicy: 'cn_direct_else_proxy',
+        clientIpv6Enabled: true,
+        domesticStun: legacyReport.domesticStun,
+        overseasStun: legacyReport.overseasStun,
+        overseasIpv6Stun: const StunProbeResult(
+          label: 'overseas_ipv6',
+          host: 'stun.cloudflare.com',
+          port: 3478,
+          resolvedIps: ['2001:db8:cafe::1'],
+          outcome: StunEndpointOutcome.reachable,
+          status: PrivacyProbeStatus.pass,
+          mappedIp: '2001:db8:ffff:9999::77',
+          summary: 'ok v6',
+        ),
+        dnsLeakCheck: const DnsLeakCheckResult(
+          status: PrivacyProbeStatus.pass,
+          domainsChecked: ['www.google.com'],
+          resolvedIpsByDomain: {
+            'www.google.com': ['198.18.0.10', 'fdfe:dcba:9876::1'],
+          },
+          fakeIpDetected: true,
+          ipv4FakeIpDetected: true,
+          ipv6FakeIpDetected: true,
+          realPublicIpv4Detected: false,
+          realPublicIpv6Detected: false,
+          ipv4Summary: 'IPv4 A：全部命中 Fake-IP',
+          ipv6Summary: 'IPv6 AAAA：命中 Fake-IPv6',
+          summary: 'dual ok',
+        ),
+        summary: 'all good',
+      );
+      final roundTrip = LocalPrivacyProbeReport.fromJson(modernReport.toJson());
+      expect(roundTrip.overseasIpv6Stun, modernReport.overseasIpv6Stun);
+      expect(roundTrip.dnsLeakCheck.ipv4FakeIpDetected, isTrue);
+      expect(roundTrip.dnsLeakCheck.ipv6FakeIpDetected, isTrue);
+      expect(roundTrip.dnsLeakCheck.ipv4Summary, 'IPv4 A：全部命中 Fake-IP');
+      expect(roundTrip.dnsLeakCheck.ipv6Summary, 'IPv6 AAAA：命中 Fake-IPv6');
+    });
   });
 
   group('PrivacyProbeScheduler', () {
@@ -513,6 +947,7 @@ void main() {
         var probeRuns = 0;
         final fakeRunner = MyPlanPrivacyProbeRunner(
           now: () => DateTime.utc(2026, 12, 2, 14, 30),
+          localIpv6Addresses: () async => const [],
           dnsLookup: (host) async {
             if (host == defaultDomesticStunHost) {
               return [InternetAddress('192.0.2.101')];
@@ -593,18 +1028,27 @@ void main() {
           find.byKey(const ValueKey('my_plan_probe_domestic_stun')),
           findsOneWidget,
         );
+        expect(find.text('国内 STUN（IPv4 对照）'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('my_plan_probe_overseas_stun')),
           findsOneWidget,
         );
+        expect(find.text('海外 STUN（IPv4）'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('my_plan_probe_overseas_ipv6_stun')),
+          findsOneWidget,
+        );
+        expect(find.text('海外 STUN（IPv6）'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('my_plan_probe_dns_check')),
           findsOneWidget,
         );
+        expect(find.text('海外域名 DNS（IPv4 / IPv6）'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('my_plan_probe_server_audit')),
           findsOneWidget,
         );
+        expect(find.text('云端订阅审计'), findsOneWidget);
 
         // Manual 立即检测 button triggers another run cleanly.
         final runsBeforeManual = probeRuns;
