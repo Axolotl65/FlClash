@@ -12,9 +12,20 @@ on:
         required: false
         default: false
         type: boolean
+      platform:
+        description: 'Platform to build (all for full release; single platform runs a build-only check without touching the release draft)'
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - linux
+          - android
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.tag }}
+  group: ${{ github.workflow }}-${{ inputs.tag }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: false
 
 env:
@@ -40,6 +51,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
       draft: ${{ steps.draft.outputs.id }}
+      matrix: ${{ steps.matrix.outputs.value }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -74,7 +86,33 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$name+$build" >> "$GITHUB_OUTPUT"
 
+      - name: Resolve build matrix
+        id: matrix
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          case "$PLATFORM" in
+            android)
+              MATRIX='[{"platform":"android","os":"ubuntu-latest","arch":"arm64","args":"--arch arm64 --targets apk","full":"--targets apk"}]'
+              ;;
+            windows)
+              MATRIX='[{"platform":"windows","os":"windows-2022","arch":"amd64","args":"--targets exe"}]'
+              ;;
+            linux)
+              MATRIX='[{"platform":"linux","os":"ubuntu-22.04","arch":"amd64","args":"--targets appimage"}]'
+              ;;
+            macos)
+              MATRIX='[{"platform":"macos","os":"macos-26","arch":"arm64","args":"--arch arm64 --targets dmg","full":"--arch arm64 --targets dmg"}]'
+              ;;
+            *)
+              MATRIX='[{"platform":"android","os":"ubuntu-latest","arch":"arm64","args":"--arch arm64 --targets apk","full":"--targets apk"},{"platform":"windows","os":"windows-2022","arch":"amd64","args":"--targets exe"},{"platform":"linux","os":"ubuntu-22.04","arch":"amd64","args":"--targets appimage"},{"platform":"macos","os":"macos-26","arch":"arm64","args":"--arch arm64 --targets dmg","full":"--arch arm64 --targets dmg"}]'
+              ;;
+          esac
+          echo "value=$MATRIX" >> "$GITHUB_OUTPUT"
+
       - name: Create draft for this commit
+        if: ${{ (inputs.platform || 'all') == 'all' }}
         id: draft
         shell: bash
         env:
@@ -104,11 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {platform: android, os: ubuntu-latest, arch: arm64, args: '--arch arm64 --targets apk', full: '--targets apk'}
-          - {platform: windows, os: windows-2022, arch: amd64, args: '--targets exe'}
-          - {platform: linux, os: ubuntu-22.04, arch: amd64, args: '--targets appimage'}
-          - {platform: macos, os: macos-15, arch: arm64, args: '--arch arm64 --targets dmg', full: '--arch arm64 --targets dmg'}
+        include: ${{ fromJSON(needs.version.outputs.matrix) }}
 
     steps:
       - name: Free disk space (Linux runners)
@@ -312,6 +346,7 @@ jobs:
           done
 
       - name: Upload built package directly to GitHub Release
+        if: ${{ (inputs.platform || 'all') == 'all' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -327,6 +362,7 @@ jobs:
             --part "$PART"
 
   upload:
+    if: ${{ (inputs.platform || 'all') == 'all' }}
     permissions:
       contents: write
     needs: [ version, build ]
